@@ -1,5 +1,8 @@
 # LeRobot 真机与独立 MuJoCo 并行（当前方案）
 
+可选的启动前分段指令范围标定见 [workspace_calibration.md](workspace_calibration.md)。
+仅显式加载后收缩真机 IK 弯曲上限，独立参考仿真保持原有配置。
+
 ```
 Omega（仅由 LeRobot 打开一次）
   ├─ 原 LeRobot 映射/增益/离合 → Cartesian driver → IK/PVT → 真机
