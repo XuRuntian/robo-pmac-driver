@@ -210,16 +210,9 @@ tolerance_pulses: [axis1, axis2, axis3, axis4, axis5]
 Automatic homing or return-to-reference must remain an explicit operation,
 separate from connecting and selecting the coordinate reference.
 
-The driver service provides this explicit startup return through:
-
-```powershell
-python apps/continuum_driver_server.py --execute `
-  --return-to-reference-on-start `
-  --return-duration 12
-```
-
-This ramps from startup feedback to `reference_pulses` using the fixed PMAC PVT
-rate before any LeRobot teleoperation client connects.
+The driver does not provide startup return motion. Prepare the physical reference
+pose separately; `configured_reference` selects the logical reference and checks
+startup feedback without moving the robot.
 
 ## Timing
 

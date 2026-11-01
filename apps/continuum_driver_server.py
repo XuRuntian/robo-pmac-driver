@@ -86,29 +86,6 @@ def parse_args() -> argparse.Namespace:
         help="Connect to PMAC and execute motion. Without this flag the service is a dry-run simulator.",
     )
     parser.add_argument(
-        "--return-to-reference-on-start",
-        action="store_true",
-        help=(
-            "Before accepting teleoperation commands, move from the startup feedback "
-            "position to initial_position.reference_pulses using a fixed-rate PVT ramp."
-        ),
-    )
-    parser.add_argument(
-        "--return-duration",
-        type=float,
-        default=8.0,
-        help="Seconds used by --return-to-reference-on-start.",
-    )
-    parser.add_argument(
-        "--return-check-tolerance-pulses",
-        type=int,
-        default=0,
-        help=(
-            "If positive, read feedback after startup return and fail when any axis "
-            "is farther than this many pulses from the configured reference."
-        ),
-    )
-    parser.add_argument(
         "--shape-debug-hz",
         type=float,
         default=0.0,
@@ -208,88 +185,6 @@ def _state_from_feedback(
         "axis_4_pos": logical[3],
         "axis_5_pos": logical[4],
     }
-
-
-def _smoothstep(value: float) -> float:
-    return value * value * (3.0 - 2.0 * value)
-
-
-def _return_to_reference_pvt(
-    robot: PMACRobotController,
-    *,
-    start_pulses: list[int],
-    reference_pulses: list[int],
-    update_hz: int,
-    duration_s: float,
-    check_tolerance_pulses: int,
-) -> list[int]:
-    if duration_s <= 0.0:
-        raise ValueError("--return-duration must be positive.")
-    if update_hz <= 0:
-        raise ValueError("update_hz must be positive.")
-
-    steps = max(1, int(round(duration_s * update_hz)))
-    move_time_ms = 1000.0 / update_hz
-    start = np.asarray(start_pulses, dtype=float)
-    reference = np.asarray(reference_pulses, dtype=float)
-    if 1.5 * abs(reference[4] - start[4]) / steps > robot.pvt_axis5_max_step - 1:
-        raise ValueError(
-            "Startup return would exceed the PLC axis-5 step limit; increase --return-duration."
-        )
-    previous = start.copy()
-    next_call = time.perf_counter()
-
-    print(
-        "Startup return-to-reference enabled | "
-        f"duration={duration_s:.2f}s | steps={steps} | reference={reference_pulses}"
-    )
-    for index in range(1, steps + 1):
-        alpha = _smoothstep(index / steps)
-        target = np.rint(start + alpha * (reference - start)).astype(int)
-        velocities = ((target - previous) / move_time_ms).astype(float).tolist()
-        robot.move_pvt_stream(
-            target_pulses=target.tolist(),
-            velocities=velocities,
-            move_time=move_time_ms,
-        )
-        previous = target.astype(float)
-
-        next_call += 1.0 / update_hz
-        sleep_time = next_call - time.perf_counter()
-        if sleep_time > 0.0:
-            time.sleep(sleep_time)
-        else:
-            next_call = time.perf_counter()
-
-    # Keep supplying a stationary tail while the priming queue catches up.
-    # Acceptance only confirms queue insertion, not physical completion.
-    tail_start = time.monotonic()
-    tail_next_call = time.perf_counter()
-    while True:
-        robot.move_pvt_stream(
-            target_pulses=reference_pulses,
-            velocities=[0.0] * 5,
-            move_time=move_time_ms,
-        )
-        feedback = robot.read_positions()
-        if not any(feedback):
-            raise RuntimeError("Invalid all-zero feedback during startup return.")
-        errors = [actual - expected for actual, expected in zip(feedback, reference_pulses)]
-        elapsed = time.monotonic() - tail_start
-        if elapsed >= 0.5 and (
-            check_tolerance_pulses == 0
-            or all(abs(error) <= check_tolerance_pulses for error in errors)
-        ):
-            print(f"Startup return feedback: {feedback} | errors={errors}")
-            return feedback
-        if elapsed >= 3.0:
-            raise RuntimeError(f"Startup return did not reach tolerance: errors={errors}")
-        tail_next_call += 1.0 / update_hz
-        remaining = tail_next_call - time.perf_counter()
-        if remaining > 0:
-            time.sleep(remaining)
-        else:
-            tail_next_call = time.perf_counter()
 
 
 class ResetKeyListener:
@@ -623,10 +518,6 @@ def main() -> None:
         raise ValueError("--watchdog-timeout must be positive.")
     if args.feedback_hz <= 0.0:
         raise ValueError("--feedback-hz must be positive.")
-    if args.return_duration <= 0.0:
-        raise ValueError("--return-duration must be positive.")
-    if args.return_check_tolerance_pulses < 0:
-        raise ValueError("--return-check-tolerance-pulses must be non-negative.")
     if args.shape_debug_hz < 0.0:
         raise ValueError("--shape-debug-hz must be non-negative.")
     if args.motor_debug_hz < 0.0:
@@ -661,9 +552,6 @@ def main() -> None:
         raise ValueError("Set execution.insertion_max_speed_m_s before enabling the insertion profile.")
     if use_insertion_profile and interface_cfg.insertion_error_stop_m is None:
         raise ValueError("Set execution.insertion_error_stop_m before running the driver.")
-    if use_insertion_profile and args.return_to_reference_on_start:
-        raise ValueError("Startup return has not been validated with the insertion profile; "
-                         "use capture_current without --return-to-reference-on-start.")
     # Validate quantization margins before opening a hardware connection.
     if use_insertion_profile:
         InsertionProfile(0, update_interval,
@@ -700,8 +588,6 @@ def main() -> None:
     )
 
     rotary_guard = RotaryTargetGuard(axis_mapper, interface_cfg.rotary_target_stop_rad_s)
-    if args.return_to_reference_on_start:
-        raise ValueError("Startup return is outside the guarded teleoperation path; use capture_current.")
     print(f"Rotary software stop threshold: {rotary_guard.threshold:g} rad/s (not a motor rating)")
     stop_evidence = {}
     def save_stop_evidence():
@@ -763,22 +649,7 @@ def main() -> None:
             if interface_cfg.initial_position.reject_all_zero_feedback and not any(current_pulses):
                 raise RuntimeError("PMAC returned an invalid all-zero startup position.")
 
-            if args.return_to_reference_on_start:
-                if interface_cfg.initial_position.reference_pulses is None:
-                    raise ValueError(
-                        "--return-to-reference-on-start requires initial_position.reference_pulses."
-                    )
-                base_pulses = list(interface_cfg.initial_position.reference_pulses)
-                current_pulses = _return_to_reference_pvt(
-                    robot,
-                    start_pulses=current_pulses,
-                    reference_pulses=base_pulses,
-                    update_hz=update_hz,
-                    duration_s=args.return_duration,
-                    check_tolerance_pulses=args.return_check_tolerance_pulses,
-                )
-            else:
-                base_pulses = interface_cfg.initial_position.resolve_reference(current_pulses)
+            base_pulses = interface_cfg.initial_position.resolve_reference(current_pulses)
             robot.base_positions = base_pulses.copy()
         else:
             base_pulses = list(
@@ -791,8 +662,6 @@ def main() -> None:
                 base_pulses = (current_pulses.copy() if interface_cfg.initial_position.mode == 'capture_current'
                                else list(interface_cfg.initial_position.reference_pulses))
                 print('Dry-run calibration preview: assuming recorded neutral encoder counts; no hardware read.')
-            if args.return_to_reference_on_start:
-                print("Dry-run return-to-reference: using configured reference as base pulses.")
 
         linear_physical_idx = axis_mapper.axis_order[4]
         if interface_cfg.initial_position.insertion_zero_pulses is not None:

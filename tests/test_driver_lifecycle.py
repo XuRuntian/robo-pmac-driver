@@ -42,15 +42,6 @@ def test_mapper_commits_clipped_command_as_next_ik_seed():
     assert np.allclose(mapper._prev_axis_targets, axes.pulses_to_logical([0] * 5, pulses))
 
 
-@pytest.fixture
-def fake_clock(monkeypatch):
-    clock = SimpleNamespace(now=0.)
-    monkeypatch.setattr(server.time, 'monotonic', lambda: clock.now)
-    monkeypatch.setattr(server.time, 'perf_counter', lambda: clock.now)
-    monkeypatch.setattr(server.time, 'sleep', lambda delay: setattr(clock, 'now', clock.now + delay))
-    return clock
-
-
 def test_absolute_insertion_reference_preserves_startup_and_allows_retreat():
     cfg = load_continuum_config(ROOT / 'config/continuum.yaml')
     pmac = PMACConfig()
@@ -71,50 +62,14 @@ def test_absolute_insertion_reference_preserves_startup_and_allows_retreat():
     assert ik.u[0] == pytest.approx(retreat.target_pulses[4] / pmac.pulses_per_meter)
 
 
-def test_startup_return_does_not_replace_zero_feedback_with_reference(fake_clock):
-    robot = SimpleNamespace(
-        pvt_axis5_max_step=3000,
-        move_pvt_stream=lambda **kwargs: None,
-        read_positions=lambda: [0] * 5,
-    )
-    with pytest.raises(RuntimeError, match='all-zero'):
-        server._return_to_reference_pvt(robot, start_pulses=[10]*5, reference_pulses=[20]*5,
-                                        update_hz=50, duration_s=.2, check_tolerance_pulses=1)
-
-
-def test_startup_return_waits_for_feedback_not_just_enqueue(fake_clock):
-    sent = []
-    robot = SimpleNamespace(
-        pvt_axis5_max_step=3000,
-        move_pvt_stream=lambda **kwargs: sent.append(kwargs),
-        read_positions=lambda: [20]*5 if fake_clock.now >= 1 else [10]*5,
-    )
-    result = server._return_to_reference_pvt(robot, start_pulses=[10]*5, reference_pulses=[20]*5,
-                                           update_hz=50, duration_s=.2, check_tolerance_pulses=1)
-    assert result == [20]*5
-    assert fake_clock.now >= 1
-    assert len(sent) > 13
-    assert sent[-1]['velocities'] == [0]*5
-
-
-def test_return_ramp_rejects_excessive_axis5_step_before_motion():
-    sent = []
-    robot = SimpleNamespace(pvt_axis5_max_step=3000, move_pvt_stream=lambda **kw: sent.append(kw))
-    with pytest.raises(ValueError, match='increase --return-duration'):
-        server._return_to_reference_pvt(robot, start_pulses=[0]*5,
-                                        reference_pulses=[0,0,0,0,1000000],
-                                        update_hz=50, duration_s=.1, check_tolerance_pulses=1)
-    assert not sent
-
-
 def test_reference_rejection_during_startup_closes_robot(monkeypatch):
     args = SimpleNamespace(
         visual_state_port=0, live_debug=False, latency_csv=None,
-        watchdog_timeout=.2, feedback_hz=10, return_duration=8, return_check_tolerance_pulses=0,
+        watchdog_timeout=.2, feedback_hz=10,
         shape_debug_hz=0, motor_debug_hz=0, motor_debug_min_tip_mm=.5,
         motor_debug_min_rotation_rad=.01, motor_debug_change_pulses=1000,
         config=str(ROOT/'config/continuum.yaml'), interface_config=str(ROOT/'config/robot_interface.yaml'),
-        pmac_ip='unused', execute=True, return_to_reference_on_start=False,
+        pmac_ip='unused', execute=True,
     )
     robot = SimpleNamespace(safe_boot_and_home=lambda: None, base_positions=[0]*5)
     closed = []

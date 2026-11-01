@@ -114,19 +114,10 @@ IK task = pos_z
 ```
 
 By default, startup captures the current encoder feedback as the logical zero
-for that run. To move the robot back to the configured pulse reference before
-opening teleoperation, use the explicit startup return option:
-
-```powershell
-python apps/continuum_driver_server.py --execute `
-  --return-to-reference-on-start `
-  --return-duration 12 `
-  --return-check-tolerance-pulses 50000
-```
-
-The return uses fixed-rate PVT interpolation from the startup feedback to
-`initial_position.reference_pulses`, then uses that reference as the logical
-zero for subsequent commands.
+for that run, with insertion measured from `insertion_zero_pulses` when configured.
+The driver does not move back to a reference during startup. Use
+`configured_reference` with reference tolerances to reject an unsuitable startup
+pose; prepare the physical pose separately before starting teleoperation.
 
 Default endpoints:
 
