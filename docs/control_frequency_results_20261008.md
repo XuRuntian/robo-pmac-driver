@@ -1,5 +1,9 @@
 # 2026-10-08 离线频率摸底记录
 
+> Historical investigation: parameters, commands and pending-validation statements below
+> describe that experiment. For the operator-confirmed current teleoperation baseline,
+> use [README](../README.md) and the active YAML files.
+
 ## 结论范围
 
 已实现并运行离线验证工具。现有代码在平滑、可达、warm-start 条件下的 IK 计算远快于 50 Hz；但困难目标和周期调度带来不同上限，不能给整个系统一个无条件的“最高频率”。目前没有证据要求把 IK 迁移到 PMAC，也没有证据证明实机滞后由 IK 造成。

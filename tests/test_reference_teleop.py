@@ -70,9 +70,9 @@ def test_invalid_and_replayed_input_leave_reference_unchanged(ref):
         np.testing.assert_array_equal(shared.omega.snapshot().position,before)
 
 
-@pytest.mark.parametrize('axis,mapped_axis', [(0,2),(1,1),(2,0)])
+@pytest.mark.parametrize('axis,mapped_axis', [(0,2),(1,None),(2,1)])
 @pytest.mark.parametrize('angle', [-.03,.03])
-def test_calibrated_simulation_rotation_preserves_ry_and_swaps_rx_rz(ref, axis, mapped_axis, angle):
+def test_calibrated_simulation_rotation_maps_rx_to_z_rz_to_y_and_ignores_ry(ref, axis, mapped_axis, angle):
     from continuum_sdk.kinematics.dls_ik import rotvec_to_matrix
     initial = np.array([.016,.08,.2,.04,-.1])
     swapped = ReferenceTeleop(ref, initial, swap_rotation_xz=True)
@@ -83,8 +83,9 @@ def test_calibrated_simulation_rotation_preserves_ry_and_swaps_rx_rz(ref, axis, 
     original.receive(message(0)); original.step()
     for n in range(1,5):
         delta = np.eye(3)[axis]*angle*n
-        # Handle-X reversal followed by the existing permutation gives [rz,ry,rx].
-        expected_delta = np.eye(3)[mapped_axis]*angle*n
+        # Current calibrated input is [0, rz, rx] before reference mapping.
+        expected_delta = (np.zeros(3) if mapped_axis is None
+                          else np.eye(3)[mapped_axis]*angle*n)
         swapped.receive(message(n, r=anchor @ rotvec_to_matrix(delta)))
         original.receive(message(n, r=rotvec_to_matrix(expected_delta)))
         actual = swapped.step(); expected = original.step()

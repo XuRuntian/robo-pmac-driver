@@ -5,7 +5,6 @@ Dry-run is the default. Add --execute only after checking the printed mapping.
 from __future__ import annotations
 
 import argparse
-import math
 import sys
 from pathlib import Path
 
@@ -17,6 +16,7 @@ from continuum_sdk.control.axis_mapper import ContinuumAxisMapper
 from continuum_sdk.control.cartesian_frame import apply_axis_transform
 from continuum_sdk.core.config_loader import load_continuum_config
 from continuum_sdk.core.factory import build_continuum_ik, build_tendon_mapper
+from continuum_sdk.core.interface_config import load_robot_interface_config
 from continuum_sdk.kinematics.joint_motor_model import MotorAngles
 from pmac_sdk.controller.robot_api import PMACRobotController
 from pmac_sdk.core.config_model import PMACConfig
@@ -27,6 +27,7 @@ def main() -> None:
     p.add_argument("--execute", action="store_true")
     p.add_argument("--pmac-ip", default="192.168.0.200")
     p.add_argument("--config", default="config/continuum.yaml")
+    p.add_argument("--interface-config", default="config/robot_interface.yaml")
     p.add_argument("--dx", type=float, default=0.0, help="external X offset, mm")
     p.add_argument("--dy", type=float, default=0.0, help="external Y offset, mm")
     p.add_argument("--dz", type=float, default=0.0, help="external Z offset, mm")
@@ -35,6 +36,7 @@ def main() -> None:
     args = p.parse_args()
 
     cfg = load_continuum_config(args.config)
+    frame = load_robot_interface_config(args.interface_config).frame
     pmac_cfg = PMACConfig(ip=args.pmac_ip)
     ik = build_continuum_ik(cfg)
     tendon = build_tendon_mapper(cfg)
@@ -49,18 +51,17 @@ def main() -> None:
             base = [0, 0, 0, 0, 0]
 
         center, center_r = ik.fk_tip()
-        # External frame is X/right, Y/insertion, Z/up; convert to IK frame.
+        # Use the same configured command mapping as the driver.
         delta_ext = np.array([args.dx, args.dy, args.dz], dtype=float) / 1000.0
-        goal = center + apply_axis_transform(delta_ext, "xyz", (1, -1, 1))
-        # World Ry is intentionally absent: it maps to continuum-frame Rz,
-        # the disabled tool-roll DOF. World Rz maps to continuum-frame -Ry
-        # and is a valid tip-axis tilt command.
+        goal = center + apply_axis_transform(delta_ext, frame.translation_map, frame.translation_signs)
+        # The baseline exposes Rx/Rz; Ry commands remain disabled.
         rot_ext = np.deg2rad([args.rx, 0.0, args.rz])
         r_goal = center_r @ np.eye(3)
         z_goal = center_r[:, 2]
         if np.any(rot_ext):
             from continuum_sdk.kinematics.dls_ik import rotvec_to_matrix
-            r_goal = center_r @ rotvec_to_matrix(apply_axis_transform(rot_ext, "xzy", (1, -1, 1)))
+            r_goal = center_r @ rotvec_to_matrix(apply_axis_transform(
+                rot_ext, frame.rotation_map, frame.rotation_signs))
             # The current five-DOF mechanism controls the tip-axis direction
             # (pos_z), not an independent tool-roll angle.  Passing the full
             # r_goal to pos_z is invalid; use its z axis as the task target.
@@ -79,6 +80,8 @@ def main() -> None:
         recovered_p, recovered_r = ik.fk_tip(recovered_u)
 
         print("=== FULL CHAIN ===")
+        print("command frame:", frame)
+        print("Static mapping check; does not reproduce driver startup, filtering or trajectory guards.")
         print("logical -> PMAC:", [(i + 1, pmac_cfg.axis_order[i] + 1, pmac_cfg.axis_signs[i]) for i in range(5)])
         print("center:", np.round(center, 6), "goal:", np.round(goal, 6))
         print("IK u:", np.round(result.u, 8), "converged:", result.converged,

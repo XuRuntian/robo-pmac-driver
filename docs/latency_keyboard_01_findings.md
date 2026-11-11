@@ -1,5 +1,9 @@
 # 首次键盘实机记录分析（2026-10-08）
 
+> Historical investigation: parameters, commands and pending-validation statements below
+> describe that experiment. For the operator-confirmed current teleoperation baseline,
+> use [README](../README.md) and the active YAML files.
+
 ## 数据范围
 
 从 outputs/latency_keyboard_01.csv 只读获取独立快照，保存在 outputs/latency_keyboard_01_review/capture.csv。快照 1,284,826 字节，2,850 帧，主循环时间 0–66.267 秒，新反馈 591 次。读取后原文件仍增长，因此不是最终整场记录；不停止或修改正在运行的 driver。本报告仅针对快照范围。

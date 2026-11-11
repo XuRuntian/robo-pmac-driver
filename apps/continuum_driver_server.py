@@ -16,7 +16,6 @@ import numpy as np
 import zmq
 
 from continuum_sdk.control.axis_mapper import ContinuumAxisMapper
-from continuum_sdk.control.workspace_calibration import validate_record, validate_reference
 from continuum_sdk.control.rotary_target_guard import RotaryTargetGuard, RotaryTargetJump
 from continuum_sdk.control.live_diagnostic import LiveDiagnostic, diagnostic_lines
 from continuum_sdk.control.visual_state import visual_snapshot
@@ -47,10 +46,6 @@ def parse_args() -> argparse.Namespace:
         description="Run the fixed-rate PMAC continuum driver and expose a ZMQ control boundary."
     )
     parser.add_argument("--config", default="config/continuum.yaml")
-    parser.add_argument("--workspace-calibration", type=Path,
-                        help="Reviewed observed joint-command limits JSON; real-branch IK only.")
-    parser.add_argument("--confirm-calibration-reference", action="store_true",
-                        help="Confirm same physical neutral pose and unchanged encoder coordinates since calibration.")
     parser.add_argument("--live-debug", action="store_true", help="Refresh a fixed four-line IK/axis diagnostic at 4 Hz; interactive terminal only.")
     parser.add_argument("--latency-csv", help="Optional per-cycle latency trace; exclusive-create, no extra PMAC reads.")
     parser.add_argument("--wait-mode", choices=("system", "windows-highres"), default="system",
@@ -560,21 +555,7 @@ def main() -> None:
                          max_linear_step_pulses)
     feedback_interval = 1.0 / args.feedback_hz
 
-    calibration = None
-    scales = (1.0, 1.0)
-    calibration_path = getattr(args, 'workspace_calibration', None)
-    if calibration_path is not None:
-        if not getattr(args, 'confirm_calibration_reference', False):
-            raise ValueError('Calibration requires --confirm-calibration-reference after checking physical neutral and encoder coordinates.')
-        calibration = json.loads(Path(calibration_path).read_text(encoding='utf-8'))
-        scales = validate_record(calibration, continuum_cfg, interface_cfg, pmac_cfg, execute=args.execute)
-        print(f'Observed joint-command limits: {Path(calibration_path).resolve()} | '
-              f'k_A={scales[0]:.6g}, k_C={scales[1]:.6g} | '
-              f'full-length caps A/C={math.degrees(continuum_cfg.geometry.theta_a_max_rad*scales[0]):.3f}/'
-              f'{math.degrees(continuum_cfg.geometry.theta_c_max_rad*scales[1]):.3f} deg | '
-              'combinations not validated')
-    ik = (build_continuum_ik(continuum_cfg) if calibration is None else
-          build_continuum_ik(continuum_cfg, bend_limit_scales=scales))
+    ik = build_continuum_ik(continuum_cfg)
     if interface_cfg.command.orientation_enabled:
         ik.task_mode = "pos_z"
     else:
@@ -631,7 +612,6 @@ def main() -> None:
                 "interface_yaml": Path(args.interface_config).read_text(encoding="utf-8"),
                 "continuum_yaml": Path(args.config).read_text(encoding="utf-8"),
                 "axis_order": pmac_cfg.axis_order, "axis_signs": pmac_cfg.axis_signs,
-                "workspace_calibration": calibration,
                 "note": "Host monotonic times; feedback request interval bounds acquisition; queued is software queue only.",
             }, ensure_ascii=True) + "\n")
         old_sigterm = signal.signal(signal.SIGTERM, _request_shutdown)
@@ -657,19 +637,11 @@ def main() -> None:
                 or (0, 0, 0, 0, 0)
             )
             current_pulses = base_pulses.copy()
-            if calibration is not None:
-                current_pulses = calibration['neutral_pulses'].copy()
-                base_pulses = (current_pulses.copy() if interface_cfg.initial_position.mode == 'capture_current'
-                               else list(interface_cfg.initial_position.reference_pulses))
-                print('Dry-run calibration preview: assuming recorded neutral encoder counts; no hardware read.')
 
         linear_physical_idx = axis_mapper.axis_order[4]
         if interface_cfg.initial_position.insertion_zero_pulses is not None:
             base_pulses[linear_physical_idx] = interface_cfg.initial_position.insertion_zero_pulses
         initial_logical = axis_mapper.pulses_to_logical(base_pulses, current_pulses)
-        if calibration is not None:
-            validate_reference(calibration, base_pulses, current_pulses, axis_mapper,
-                               confirmed=getattr(args, 'confirm_calibration_reference', False))
         d_min, d_max = ik.geometry.insertion_bounds()
         if not d_min <= initial_logical[4] <= d_max:
             raise ValueError(

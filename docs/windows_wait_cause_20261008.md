@@ -1,5 +1,9 @@
 # 为什么请求休眠时间与实际时间不一致
 
+> Historical investigation: parameters, commands and pending-validation statements below
+> describe that experiment. For the operator-confirmed current teleoperation baseline,
+> use [README](../README.md) and the active YAML files.
+
 ## 结论与边界
 
 当前环境的主要放大来源已定位到 Windows 普通超时等待路径的唤醒粒度：同一 Python 3.10.20 进程中，仅更换等待机制，1 ms 请求的中位实际等待从 15.57 ms 降至 1.56 ms。不是 Python 与 PMAC 时钟不一致，也不是 IK 计算慢。精确到 Windows 内核的定时器到期、线程就绪、线程真正获调度各占多少，本轮没有 ETW 调度追踪，不能进一步拆开归因。

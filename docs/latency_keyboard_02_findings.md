@@ -1,5 +1,9 @@
 # 第二轮实机协议耗时分析（2026-10-08）
 
+> Historical investigation: parameters, commands and pending-validation statements below
+> describe that experiment. For the operator-confirmed current teleoperation baseline,
+> use [README](../README.md) and the active YAML files.
+
 ## 数据
 
 outputs/latency_keyboard_02.csv 的完整行只读快照保存在 outputs/latency_keyboard_02_review/capture.csv，1,113,135 字节，1,882 帧，43.019 秒，384 次新反馈，latency_schema=2，Python 3.10.20，配置控制 50 Hz、反馈 10 Hz。快照中有效输入含 WORLD X 和 Z，不能与第一轮仅 Z 的轨迹作严格优化前后对照；两轮之间未调整运行参数，第二轮只是增加计时。

@@ -49,14 +49,14 @@ limits.
 
 The robot has five generalized coordinates, so it controls three-dimensional
 tip position plus the two-dimensional tip-axis direction. Independent roll
-about the tip axis (`rz`) is reserved in the interface but limited to zero by
-the current configuration.
+about the tip axis is unsupported. The external WORLD `ry` command is disabled;
+WORLD `rx`/`rz` remain enabled through the configured operational mapping.
 
 ## Robot Variants
 
 The current PMAC hardware path is the five-axis continuum body without a clamp
 or gripper actuator. Its action space must remain the six-field tip pose offset
-above, where `rz` is reserved and normally clamped to zero.
+above, where WORLD `ry` is clamped to zero by the current configuration.
 
 The MuJoCo project also contains clamp/gripper variants. Those models expose an
 extra `clamp_pos` actuator and a haptic grip angle, but that command must not
@@ -73,7 +73,8 @@ tip target pose
   -> PMAC pulses
 ```
 
-Only the IK target and solver behavior should be shared with the simulation.
+The optional reference simulation runs its own mapping and IK; it is not a
+strict replay of the hardware target or feedback.
 The final tendon-to-motor mapping must stay in this repository because it owns
 the physical wire routing, motor signs, encoder references, and PMAC pulse
 units.
