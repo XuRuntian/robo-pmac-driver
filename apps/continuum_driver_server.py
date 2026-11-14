@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import asdict, replace
 import csv
 import json
 import math
+import platform
 import signal
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +20,7 @@ import zmq
 from continuum_sdk.control.axis_mapper import ContinuumAxisMapper
 from continuum_sdk.control.rotary_target_guard import RotaryTargetGuard, RotaryTargetJump
 from continuum_sdk.control.live_diagnostic import LiveDiagnostic, diagnostic_lines
-from continuum_sdk.control.visual_state import visual_snapshot
+from continuum_sdk.control.visual_state import joint_vector, visual_snapshot
 from continuum_sdk.control.cartesian_frame import apply_axis_transform
 from continuum_sdk.control.pvt_mapper import ContinuumPVTMapper
 from continuum_sdk.control.tip_command_filter import TipCommandFilter
@@ -63,6 +65,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--state-port", type=int, default=5556)
     parser.add_argument("--visual-state-port", type=int, default=0,
                         help="Optional read-only PUB endpoint for viewers, e.g. 5557; 0 disables.")
+    parser.add_argument("--recording-port", type=int, default=0,
+                        help="Read-only modeling acquisition PUB endpoint, e.g. 5559; 0 disables.")
     parser.add_argument(
         "--watchdog-timeout",
         type=float,
@@ -713,6 +717,35 @@ def main() -> None:
             visual_socket.bind(f"tcp://{args.bind_host}:{args.visual_state_port}")
         last_visual_feedback = time.perf_counter()
 
+        recording_socket = None
+        if getattr(args, 'recording_port', 0):
+            recording_socket = context.socket(zmq.PUB)
+            cleanup.callback(recording_socket.close)
+            recording_socket.setsockopt(zmq.LINGER, 0)
+            recording_socket.setsockopt(zmq.SNDHWM, 1000)
+            recording_socket.bind(f"tcp://{args.bind_host}:{args.recording_port}")
+        recording_metadata = {
+            'session_id': uuid.uuid4().hex,
+            'hostname': platform.node(),
+            'execute': args.execute,
+            'clock': 'time.perf_counter_ns on the same host',
+            'joint_names': ['d', 'theta_a', 'phi_a', 'theta_c', 'phi_c'],
+            'joint_units': ['m', 'rad', 'rad', 'rad', 'rad'],
+            'physical_axis_order': [1, 2, 3, 4, 5],
+            'base_pulses': list(base_pulses),
+            'axis_order': list(pmac_cfg.axis_order),
+            'axis_signs': list(pmac_cfg.axis_signs),
+            'pulses_per_rad': pmac_cfg.pulses_per_rad,
+            'pulses_per_meter': pmac_cfg.pulses_per_meter,
+            'continuum_config': asdict(continuum_cfg),
+            'interface_config': asdict(interface_cfg),
+            'control_hz': update_hz,
+            'feedback_hz': args.feedback_hz,
+        }
+        recording_feedback_sequence = 0
+        recording_feedback_start_ns = 0
+        recording_feedback_end_ns = 0
+
         last_command_time: float | None = None
         watchdog_holding = True
         rejected_commands = 0
@@ -789,6 +822,8 @@ def main() -> None:
             start_time = time.perf_counter()
             while True:
                 now = time.perf_counter()
+                recording_cycle_ns = time.perf_counter_ns() if recording_socket is not None else 0
+                recording_joint_source = 'ik'
                 trace_fresh = False
                 trace_submit_start = trace_submit_end = None
                 trace_receive_kind = ""
@@ -921,6 +956,7 @@ def main() -> None:
                 trace_map_start = time.perf_counter() if latency_file else 0.0
                 diagnostic_previous_u = ik.u.copy() if args.live_debug else None
                 if straighten_ramp is not None:
+                    recording_joint_source = 'straighten'
                     # Reset in progress: drive joints straight from a closed-form
                     # ramp, bypassing IK and the operator's command entirely. d and
                     # both phi are held, so only the four rotary axes move.
@@ -958,6 +994,7 @@ def main() -> None:
                               "command state recentered at the straight pose.",
                               flush=True)
                 elif execution_holding and previous_command is not None:
+                    recording_joint_source = 'hold'
                     pvt_command = replace(
                         previous_command,
                         target_pulses=list(last_target_pulses),
@@ -981,6 +1018,15 @@ def main() -> None:
                     )
 
                 trace_map_end = time.perf_counter() if latency_file else 0.0
+                if recording_socket is not None:
+                    if recording_joint_source == 'straighten':
+                        recording_desired_joint = straighten_u.tolist()
+                    elif recording_joint_source == 'hold':
+                        recording_desired_joint = joint_vector(
+                            axis_mapper.pulses_to_logical(base_pulses, pvt_command.target_pulses),
+                            tendon_mapper.model)
+                    else:
+                        recording_desired_joint = pvt_command.ik_result.u.tolist()
                 # Inspect the IK solution before PMAC pulse clipping / feedback
                 # warm-start modifies it. These are model joint limits only.
                 ik_limit_message = ik_limit_monitor.update(
@@ -1032,6 +1078,8 @@ def main() -> None:
                         applied_command=command_filter.applied_command())
                     raise
 
+                recording_submit_start_ns = time.perf_counter_ns() if recording_socket is not None else 0
+                recording_submit_end_ns = 0
                 if robot is not None:
                     trace_submit_start = time.perf_counter() if latency_file else None
                     robot.move_pvt_stream(
@@ -1040,9 +1088,13 @@ def main() -> None:
                         move_time=update_interval * 1000.0,
                     )
                     trace_submit_end = time.perf_counter() if latency_file else None
+                    recording_submit_end_ns = time.perf_counter_ns() if recording_socket is not None else 0
                     if now >= next_feedback:
                         trace_feedback_start = time.perf_counter() if latency_file else None
+                        recording_feedback_start_ns = time.perf_counter_ns()
                         candidate_feedback = robot.read_positions()
+                        recording_feedback_end_ns = time.perf_counter_ns()
+                        recording_feedback_sequence += 1
                         last_visual_feedback = time.perf_counter()
                         error_counts = getattr(robot, "last_axis5_error_abs_counts", None)
                         if interface_cfg.insertion_error_stop_m is not None and (
@@ -1060,6 +1112,11 @@ def main() -> None:
                         next_feedback = now + feedback_interval
                 else:
                     feedback_pulses = list(pvt_command.target_pulses)
+                    recording_submit_end_ns = time.perf_counter_ns() if recording_socket is not None else 0
+                    if recording_socket is not None:
+                        recording_feedback_start_ns = recording_submit_end_ns
+                        recording_feedback_end_ns = recording_submit_end_ns
+                        recording_feedback_sequence += 1
 
                 pvt_mapper.commit_pulses(pvt_command.target_pulses)
                 commanded_tip, commanded_rotation = ik.fk_tip()
@@ -1112,6 +1169,35 @@ def main() -> None:
                     state_socket.send_json(state_message, flags=zmq.NOBLOCK)
                 except zmq.Again:
                     pass
+
+                if recording_socket is not None:
+                    recording_message = {
+                        'kind': 'continuum_recording', 'version': 1,
+                        'metadata': recording_metadata,
+                        'sequence': state_sequence,
+                        'cycle_ns': recording_cycle_ns,
+                        'published_ns': time.perf_counter_ns(),
+                        'submit_start_ns': recording_submit_start_ns,
+                        'submit_end_ns': recording_submit_end_ns,
+                        'desired_joint': recording_desired_joint,
+                        'desired_joint_source': recording_joint_source,
+                        'target_pulses': list(pvt_command.target_pulses),
+                        'target_velocities_counts_ms': list(pvt_command.velocities),
+                        'segment_duration_ms': update_interval * 1000.0,
+                        'encoder_pulses': list(feedback_pulses),
+                        'feedback_sequence': recording_feedback_sequence,
+                        'feedback_start_ns': recording_feedback_start_ns,
+                        'feedback_end_ns': recording_feedback_end_ns,
+                        'holding': execution_holding,
+                        'ik_converged': bool(pvt_command.ik_result.converged),
+                        'recenter_count': recenter_count,
+                        'straighten_count': straighten_count,
+                        'straighten_active': straighten_ramp is not None,
+                    }
+                    try:
+                        recording_socket.send_json(recording_message, flags=zmq.NOBLOCK)
+                    except zmq.Again:
+                        pass  # Sequence gaps are recorded by acquisition consumers.
 
                 if args.motor_debug_hz > 0.0 and now >= next_motor_debug:
                     _, tip_mm = _dominant_tip_label(applied_action)

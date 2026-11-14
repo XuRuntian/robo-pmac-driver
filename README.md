@@ -54,6 +54,9 @@ cd /d/project/surgical_continuum_robot/robo-pmac-driver
 
 ## 开发与调试
 
+用于二维建模的 LeRobot 采集入口见 [建模数据采集](docs/modeling_acquisition.md)。
+记录期望关节参数、PMAC 目标与编码器脉冲、RealSense RGB，以及独立采样时间。
+
 ```bash
 ./.venv/Scripts/python.exe -m pytest -q
 ```
