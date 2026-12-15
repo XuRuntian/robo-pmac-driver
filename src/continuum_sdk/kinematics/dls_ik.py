@@ -18,11 +18,6 @@ class IKResult:
     limit_attempts: dict[str, tuple[float, float]] = field(default_factory=dict)
 
 
-def rotx(x: float) -> np.ndarray:
-    c, s = np.cos(x), np.sin(x)
-    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=float)
-
-
 def roty(x: float) -> np.ndarray:
     c, s = np.cos(x), np.sin(x)
     return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=float)

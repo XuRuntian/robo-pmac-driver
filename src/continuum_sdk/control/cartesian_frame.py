@@ -20,23 +20,3 @@ def apply_axis_transform(
         raise ValueError("Cartesian axis signs must contain exactly three values of +1 or -1.")
     indices = np.asarray(["xyz".index(axis) for axis in mapping], dtype=int)
     return vector[indices] * signs
-
-
-def swap_xy_delta(delta_xyz: np.ndarray) -> np.ndarray:
-    """Apply the current standard-external to legacy-internal XYZ transform.
-
-    The transform is ``[x, y, z] -> [x, -z, y]``.  The name is retained for
-    compatibility with earlier commissioning code; runtime callers should
-    prefer :func:`apply_axis_transform` with the interface YAML values.
-    """
-    return apply_axis_transform(delta_xyz, "xzy", (1, -1, 1))
-
-
-def swap_rx_ry(rotation_xyz: np.ndarray) -> np.ndarray:
-    """Convert a world-frame angular vector to the continuum frame.
-
-    World axes are X right, Y insertion, Z up; continuum axes are X right,
-    Y down, Z insertion. The legacy function name is retained for callers;
-    the actual transform is ``[rx, ry, rz] -> [rx, -rz, ry]``.
-    """
-    return apply_axis_transform(rotation_xyz, "xzy", (1, -1, 1))

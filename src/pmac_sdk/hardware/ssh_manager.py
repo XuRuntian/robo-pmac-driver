@@ -51,12 +51,6 @@ class PMACHardwareManager:
         # Completion is acknowledged through register 216, never a fixed sleep.
         self.send_gpascii_commands([("Reset PMAC through PLC 4", "enable plc 4")], delay=0)
 
-    def init_motors(self):
-        self.reset_with_plc4()
-
-    def prepare_motors(self):
-        self.reset_with_plc4()
-
     def start_prog(self):
         self.send_gpascii_commands([
             ("Map axes", "&1 #1->X #2->Y #3->Z #4->A #5->B"),

@@ -113,8 +113,7 @@ schema.
 
 ## Omega Input
 
-No LeRobot-specific Omega wrapper is required. The Force Dimension SDK already
-provides the required source data:
+The LeRobot Omega adapter gets source data from the Force Dimension SDK.
 
 ```text
 position:          [x, y, z] in m
@@ -122,10 +121,6 @@ orientation frame: 3x3 rotation matrix, dimensionless
 Euler debug view:  [roll, pitch, yaw] in degrees
 gripper angle:     degrees
 ```
-
-The existing `OmegaDevice` is only a project convenience wrapper around that
-SDK. A future integration may either keep it or use the official SDK directly.
-It should not create a second semantic action format.
 
 The existing internal IK frame is `+X=right`, `+Y=down`, `+Z=forward/insertion`.
 The external command frame is standard right-handed: `+X=right`,
