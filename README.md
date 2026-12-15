@@ -60,6 +60,8 @@ cd /d/project/surgical_continuum_robot/robo-pmac-driver
 
 自动回归只收集 `tests/`；`apps/test_*.py` 是按需运行的专项工具，不是日常启动入口。部分独立仿真测试依赖相邻 `surgical_continuum_robot/remote_control_ex` 项目。
 
+键盘笛卡尔调试入口为 `apps/teleop_pvt_keyboard_pose.py`。使用时以键盘客户端替代终端 2 的 LeRobot 客户端。
+
 `apps/debug_full_chain.py` 默认离线检查配置映射、IK、电机脉冲及 FK 往返；它不复现 driver 的启动参考、滤波和轨迹保护，不能作为遥操作验收替代。旧的 Omega 直连 PMAC 实验脚本已移除，Omega 统一由 LeRobot 打开。
 
 - [LeRobot 安装与接口](docs/lerobot_integration.md)

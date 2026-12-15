@@ -440,8 +440,8 @@ def main() -> None:
             sequence += 1
             state_message = latest_message(state_socket)
             row = {"time": time.time(), "keys": "+".join(sorted(kbd.pressed))}
-            for axis, value in zip(("x", "y", "z", "rx", "ry", "rz"), (*delta, 0.0)):
-                row[f"target_{axis}"] = value
+            for axis in ("x", "y", "z", "rx", "ry", "rz"):
+                row[f"target_{axis}"] = current[f"tip_delta_{axis}"]
             if isinstance(state_message, Mapping):
                 for name in fields:
                     if name not in row:
