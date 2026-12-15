@@ -1,16 +1,71 @@
 # robo-pmac-driver
 
-连续体机器人的 Python 上位机：末端目标 → DLS IK → 拉索/电机映射 → PMAC PVT。
+五轴连续体机器人的 Python 上位机：Omega / LeRobot → ZMQ → 坐标映射与滤波 → DLS IK → 拉索/电机映射 → PMAC PVT。
 
-当前服务入口为 `apps/continuum_driver_server.py`，默认 dry-run；`--execute` 才连接硬件。配套控制器工程为 `surgical_continuum_robot_pmac`。
+## 当前真机遥操作基线
 
-2026-10-09 调试检查点与第五轴自底向上调试计划见 [延迟诊断与当前状态](docs/latency_diagnosis.md)。当前组合为 50 Hz、显式 `--wait-mode windows-highres` 和 PMAC 5 点预缓冲；Omega 仍存在限速追赶，尚不是整体遥操作验收 baseline。第五轴独立测试入口 `apps/test_axis5_response.py` 默认仅生成离线预览，不自动搜索极限或修改控制器限值。
+以下是用户确认可用的流程，命令在 **Git Bash** 中运行。driver 使用本仓库虚拟环境，LeRobot 使用自己的虚拟环境。实际映射和参数以 `config/robot_interface.yaml`、`config/omega_teleop.yaml`、`config/continuum.yaml` 为准。
 
-2026-09-08 起，硬件通信使用协议 v2，需要同时更新 Python 和 PMAC 工程。启动、反馈快照、PVT 确认、回零状态及离线测试说明见 [PMAC 协议与生命周期](docs/pmac_protocol_v2.md)。
+### 终端 1：driver
 
-LeRobot/Omega 的连接与使用见 [LeRobot integration](docs/lerobot_integration.md)。旧 `move_joints()` 点位协议未在配套 PLC 中实现，当前会明确拒绝；使用 PVT 服务或 PVT 应用入口。
+```bash
+cd /d/project/surgical_continuum_robot/robo-pmac-driver
 
-自动化回归使用 `./.venv/Scripts/python.exe -m pytest -q`，默认仅收集 `tests/`。
-`apps/test_*.py` 是按需运行的标定/调试工具；早期调用旧点位接口的三个电机示例及 `tests/test_omega.py` 手动主手脚本已移除。
+./.venv/Scripts/python.exe apps/continuum_driver_server.py \
+  --execute \
+  --interface-config config/robot_interface.yaml \
+  --wait-mode windows-highres \
+  --live-debug \
+  --latency-csv "outputs/teleop_parallel_$(date +%Y%m%d_%H%M%S).csv"
+```
 
-关节方向、近远端补偿标定及测试入口见 [关节标定记录](docs/joint_direction_calibration.md)。当前已统一修正 phi 方向和近端对远端的补偿符号；后续先验证键盘 WORLD 坐标，再标定 Omega 输入映射。
+`--latency-csv` 可省略；去掉 `--execute` 为 dry-run。硬件通信使用配套 `surgical_continuum_robot_pmac` 工程的协议 v2。
+
+### 终端 2：LeRobot / Omega
+
+```bash
+cd /d/project/surgical_continuum_robot/robo-pmac-driver
+
+/d/project/lerobot/.venv/Scripts/python.exe \
+  -m lerobot.scripts.lerobot_teleoperate \
+  --robot.type=continuum_pmac \
+  --robot.id=continuum_robot \
+  --robot.remote_ip=127.0.0.1 \
+  --teleop.type=omega_continuum \
+  --teleop.id=omega_master \
+  --teleop.omega_config=D:/project/surgical_continuum_robot/robo-pmac-driver/config/omega_teleop.yaml \
+  --teleop.raw_pose_endpoint=tcp://127.0.0.1:5558
+```
+
+5558 广播供可选的独立仿真使用，无订阅者也可正常遥操作。仿真启动方式见 [并行仿真与复位](docs/parallel_teleop.md)。
+
+### 复位
+
+- 自动伸直：先停止终端 2 的 LeRobot，保持 driver 运行，按 **H**。两段弯曲归零，进给保持。
+- **R**：清除指令偏移并重新建立参考，不命令电机运动。
+- 手动电机复位：先退出 LeRobot 和 driver，再单独运行下面的工具。PMAC 连接不能由两个控制进程同时持有。
+
+```bash
+cd /d/project/surgical_continuum_robot/robo-pmac-driver
+./.venv/Scripts/python.exe apps/keyboard_reset_motor.py --execute
+```
+
+按键与复位细节见 [并行仿真与复位](docs/parallel_teleop.md)。未采用的工作空间标定 UI、命令行工具及其 driver 加载功能已移除；当前基线不需要额外标定文件。
+
+## 开发与调试
+
+```bash
+./.venv/Scripts/python.exe -m pytest -q
+```
+
+自动回归只收集 `tests/`；`apps/test_*.py` 是按需运行的专项工具，不是日常启动入口。部分独立仿真测试依赖相邻 `surgical_continuum_robot/remote_control_ex` 项目。
+
+`apps/debug_full_chain.py` 默认离线检查配置映射、IK、电机脉冲及 FK 往返；它不复现 driver 的启动参考、滤波和轨迹保护，不能作为遥操作验收替代。旧的 Omega 直连 PMAC 实验脚本已移除，Omega 统一由 LeRobot 打开。
+
+- [LeRobot 安装与接口](docs/lerobot_integration.md)
+- [机器人接口契约](docs/robot_interface_contract.md)
+- [PMAC 协议与生命周期](docs/pmac_protocol_v2.md)
+- [历史延迟诊断](docs/latency_diagnosis.md)
+- [历史关节方向标定](docs/joint_direction_calibration.md)
+
+`*_trial.yaml` 和历史诊断文档保留用于专项实验与追溯，不替代上述主配置和启动命令。

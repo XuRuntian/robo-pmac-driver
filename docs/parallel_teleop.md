@@ -1,5 +1,8 @@
 # LeRobot 真机与独立 MuJoCo 并行（当前方案）
 
+真机两终端启动命令以 [README](../README.md) 为准。本文说明可选的独立仿真与复位细节。
+未采用的工作空间标定工具及其 driver 加载功能已移除。
+
 ```
 Omega（仅由 LeRobot 打开一次）
   ├─ 原 LeRobot 映射/增益/离合 → Cartesian driver → IK/PVT → 真机
@@ -14,7 +17,7 @@ Omega（仅由 LeRobot 打开一次）
 仿真保持 `scene_main.xml` 和原视角，初始插入量由编码器零位偏置换算，
 两段弯曲从零开始，首次主手输入仅建立参考。
 仿真保留已确认的局部标定：输入平移先变换为 `[x,z,-y]`；旋转增量先反转
-局部手柄长轴 X，再经过既有轴交换，合成为 `[rx,ry,rz] → [rz,ry,rx]`，
+局部手柄长轴 X，并屏蔽原始 Ry，再经过既有轴交换，合成为 `[rx,ry,rz] → [0,rz,rx]`，
 之后送入参考旋转映射与 IK。这不是世界坐标 Rz 的单独取反。
 `omega_reference_sim.py --rotation-map original` 可恢复未交换的参考旋转输入。
 
@@ -46,41 +49,9 @@ WORLD→内部 IK 帧，以及内部帧到参考项目基座帧的换名复合�
 `--input-mode omega-reference` driver。不要同时让两个进程打开 Omega。
 以下命令使用 Git Bash。driver、仿真、查看器均在 `robo-pmac-driver` 目录运行。
 
-1. 真机 driver 恢复原入口。下例不连接 PMAC，实际测试时添加 `--execute`。
-   不加 `--input-mode omega-reference`，也不要占用仿真的 5557 端口。
-
-```bash
-./.venv/Scripts/python.exe apps/continuum_driver_server.py \
-  --interface-config config/robot_interface.yaml \
-  --wait-mode windows-highres --live-debug \
-  --latency-csv "outputs/teleop_parallel_$(date +%Y%m%d_%H%M%S).csv"
-```
-
-2. 原来的 LeRobot 环境、原来的遥操作命令和参数保留，只增加：
-
-```bash
---teleop.raw_pose_endpoint=tcp://127.0.0.1:5558
-```
-
-例如（在原 LeRobot 环境运行）：
-
-```bash
-lerobot-teleoperate \
-  --robot.type=continuum_pmac --robot.id=continuum_robot \
-  --robot.remote_ip=127.0.0.1 \
-  --teleop.type=omega_continuum --teleop.id=omega_master \
-  --teleop.omega_config=D:/project/surgical_continuum_robot/robo-pmac-driver/config/omega_teleop.yaml \
-  --teleop.raw_pose_endpoint=tcp://127.0.0.1:5558
-```
-
-插件必须是本仓库修改后的版本。若提示参数不存在，检查原 LeRobot 环境的
-安装路径；可在该环境中更新本地可编辑安装（不要在 driver 的 Python 3.10 环境安装 LeRobot）：
-
-```bash
-uv pip install --python D:/project/lerobot/.venv/Scripts/python.exe \
-  -e D:/project/surgical_continuum_robot/robo-pmac-driver/integrations/lerobot_robot_continuum \
-  -e D:/project/surgical_continuum_robot/robo-pmac-driver/integrations/lerobot_teleoperator_omega_continuum
-```
+Follow the two-terminal commands in [README](../README.md) first.
+The raw Omega broadcast on port 5558 is already included.
+Plugin installation is documented in [LeRobot integration](lerobot_integration.md).
 
 3. 独立仿真 IK：
 
@@ -223,8 +194,8 @@ ctrl 粗调、shift 细调,空格冻结,`p` 打印,esc 退出并停机。
 
 ## 离线验证
 
-2026-10-27 收敛检查：`tests/` 共 435 项通过；全链路 dry-run 通过。
-测试预期已按当前操作确认的映射和配置增益更新，未为迁就旧测试回退控制行为。
+运行下面的离线回归检查当前代码。独立仿真旋转测试按现有 `[0,rz,rx]` 映射断言，
+不以旧的轴交换预期修改控制行为。
 
 测试覆盖原 LeRobot 动作与离合不变、广播失败不打断动作链路、独立子进程
 接收原始位姿并输出理想关节状态、断流停止发布、插入初值换算，以及当前

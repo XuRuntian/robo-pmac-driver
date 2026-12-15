@@ -6,7 +6,9 @@
 
 `PMACConfig` 当前映射为逻辑 `[alpha1, alpha2, alpha3, alpha4, d]` 到物理 `[2, 1, 3, 4, 5]`，符号 `[+, -, -, -, +]`。任何新调试程序必须通过 `ContinuumAxisMapper`，不能按数组下标直接生成 PMAC 脉冲。
 
-外部平移和旋转都采用 X/Y/Z（右/插入/向上）到 IK 内部 X/Y/Z（右/向下/插入）的同一基变换 `xzy`、符号 `[1,-1,1]`，即 `[rx, ry, rz] -> [rx, -rz, ry]`。当前机构在连续体坐标系不支持独立 Rz roll，因此世界坐标系的 Ry 禁用；世界 Rx/Rz 可用于 tip-axis tilt。键盘姿态测试使用 U/J=世界 Rx、I/K=世界 Rz。
+当前真机遥操作以 README 的两终端命令为基线，用户已确认可用。不得依据历史文档或独立仿真表现修改真机映射。driver 读取 `config/robot_interface.yaml`：平移 `zxy / [-1,-1,1]`，旋转 `zxy / [1,1,1]`；Omega 读取 `config/omega_teleop.yaml`。这些是当前操作映射，不应强行解释为同一几何基变换。Ry 指令禁用，Rx/Rz 用于 tip-axis tilt。键盘姿态测试使用 U/J=世界 Rx、I/K=世界 Rz。
+
+未采用的工作空间标定 UI、命令行工具与 driver 标定文件加载功能已移除。保留 H 伸直、R 清指令偏移，以及独立的 `apps/keyboard_reset_motor.py` 手动复位。历史诊断和 trial 配置不作为日常启动依据。
 
 当前硬件测试采用牵引孔半径 `0.00215 m`、线轴直径 `0.012 m`；这两个参数必须与 `tdrc_robot_system/scripts/hardware/interactive_pmac_joint_test.py` 保持一致。
 

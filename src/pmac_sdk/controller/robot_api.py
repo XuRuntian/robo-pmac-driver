@@ -76,22 +76,6 @@ class PMACRobotController:
             "Use a timed trajectory through move_pvt_stream()."
         )
 
-    def move_single_joint_angle(self, joint_idx: int, angle: float, move_time: int = 500, accel: int = 100, scurve: int = 50):
-        """按照你的原版逻辑换算角度，增加速度控制和【方向系数】"""
-        targets = list(self.base_positions)
-        
-        # 引入方向系数 (如果你在 config 没配，默认给 1)
-        direction = getattr(self.config, 'joint_directions', [1, 1, 1, 1, 1])[joint_idx]
-        
-        # 计算脉冲时乘以方向系数
-        target_pulses = int(self.base_positions[joint_idx] + (angle * self.config.pulses_per_degree * direction))
-        targets[joint_idx] = target_pulses
-        
-        print(f"🎯 正在向电机 {joint_idx+1} 发送指令: 目标角度 {angle}° (方向:{direction}), 绝对脉冲 {target_pulses}")
-        print(f"⏱️  期望耗时: {move_time}ms, 加减速: {accel}ms，s型时间{scurve}")
-        
-        self.move_joints(targets, move_time=move_time, accel=accel, scurve=scurve)
-        
     def set_current_as_absolute_zero(self):
         current_pos = self.read_positions()
         self.config.zero_offsets = current_pos
@@ -103,22 +87,6 @@ class PMACRobotController:
         self.last_axis5_error_abs_counts = homing[3]
         return positions
 
-    def move_to_absolute_angle(self, joint_idx: int, absolute_angle: float, move_time: int = 500, accel: int = 100, scurve: int = 50):
-        """绝对控制：增加【方向系数】"""
-        current_pos = self.read_positions()
-        targets = list(current_pos)
-        
-        # 引入方向系数
-        direction = getattr(self.config, 'joint_directions', [1, 1, 1, 1, 1])[joint_idx]
-        
-        # 计算脉冲时乘以方向系数
-        target_pulses = int(self.config.zero_offsets[joint_idx] + (absolute_angle * self.config.pulses_per_degree * direction))
-        targets[joint_idx] = target_pulses
-        
-        print(f"🎯 绝对控制 -> 电机 {joint_idx+1} 目标角度 {absolute_angle}°, 对应脉冲 {target_pulses}")
-        
-        self.move_joints(targets, move_time=move_time, accel=accel, scurve=scurve)
-        
     def move_pvt_stream(self, target_pulses: list, velocities: list, move_time: float):
         """Submit one acknowledged frame: counts, counts/ms and milliseconds."""
         if self._stream_faulted:

@@ -132,8 +132,8 @@ class ReferenceTeleop:
         self.connected, self.clutch = connected, clutch
         if connected:
             if self.swap_rotation_xz:
-                # Operator-calibrated local increments: reverse handle twist X,
-                # then apply the existing X/Z basis change. Net: [rz, ry, rx].
+                # Calibrated local increments before the reference mapper:
+                # [rx, ry, rz] -> [0, rz, rx]; raw Ry is discarded.
                 if self._raw_rotation is None:
                     self._mapped_rotation = np.eye(3)
                 else:

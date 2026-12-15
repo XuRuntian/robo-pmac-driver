@@ -1,5 +1,9 @@
 # 键盘控制迟滞取证
 
+> Historical investigation: parameters, commands and pending-validation statements below
+> describe that experiment. For the operator-confirmed current teleoperation baseline,
+> use [README](../README.md) and the active YAML files.
+
 ## 停止优先候选（2026-10-16，离线验证，尚未实机验收）
 
 实测补充：`teleop_stop_priority_20261016_203234.csv` 共 2521 帧、50.40 秒。

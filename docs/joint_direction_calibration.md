@@ -1,5 +1,9 @@
 # Joint bending-plane direction calibration
 
+> Historical investigation: parameters, commands and pending-validation statements below
+> describe that experiment. For the operator-confirmed current teleoperation baseline,
+> use [README](../README.md) and the active YAML files.
+
 Hardware observation recorded on 2026-09-21:
 
 - Increasing both phi_a and phi_c previously rotated the bending direction

@@ -16,7 +16,7 @@
 
 `pipeline` 是驱动的**计算子集**，未包括 ZMQ 收发/序列化、watchdog、诊断输出、反馈状态重建、Modbus/ACK 等。计算耗时不能称为完整驱动周期。下位机 Axis5_MaxStep/MaxVel 生效值未知，离线仅复现驱动软件限速，模拟立即接受提交。
 
-现有 AGENTS.md、debug_full_chain.py 和部分配置注释存在历史坐标描述。本工具读取实际 robot_interface.yaml 的 map/sign，不复制历史硬编码。生产配置不作改动。
+The benchmark reads map/sign values from robot_interface.yaml; use README for the current teleoperation baseline.
 
 ## 场景与可比性
 
