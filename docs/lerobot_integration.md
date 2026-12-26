@@ -23,8 +23,13 @@ opens Omega. PMAC requires the paired [protocol v2](pmac_protocol_v2.md) project
 ## Configuration and interface
 
 - Command input: port 5555; state output: port 5556.
+- Optional local recording PUB: add `--acquisition-port 5559` to the driver.
+  Run the sibling `continuum-data-acquisition/record.py` with the LeRobot
+  Python environment for synchronized WiserScope recording. Port 5556 is
+  PUSH, so a second reader would compete with teleoperation for messages.
 - Optional raw Omega broadcast: port 5558. Independent ideal simulation: port 5557.
-- Driver PVT production: 50 Hz; default feedback requests: 10 Hz.
+- Driver PVT production targets 50 Hz. The driver requests a fresh PMAC snapshot after each submission by default. Use `--feedback-hz 10` for a lower rate. The maximum is the configured control rate.
+- The state message's `status` and latency CSV expose `feedback_new`, `feedback_sequence`, `feedback_start_ns` and `feedback_end_ns`. Timestamps bound the read on the host perf_counter clock. Reused samples retain their sequence and timestamps. Dry-run uses sequence zero and no read timestamps.
 - Default command watchdog: 0.2 s, then hold.
 - Commands: six tip offsets, translation in metres and rotation vectors in radians.
 - Actuator observations: logical axes 1-4 in radians, axis 5 in metres.

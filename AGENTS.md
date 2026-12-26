@@ -1,8 +1,8 @@
 # 调试记忆
 
-## 全链路验证
+## 调试与映射
 
-使用 `apps/debug_full_chain.py` 验证 `外部笛卡尔目标 -> 坐标变换 -> DLS IK -> tendon/motor 映射 -> PMAC 轴顺序/符号 -> 脉冲 -> 反馈反解 -> FK`。默认 dry-run；只有确认打印的逻辑轴到物理轴映射后才使用 `--execute`。
+调试默认 dry-run。只有确认打印的逻辑轴到物理轴映射后才使用 `--execute`。
 
 `PMACConfig` 当前映射为逻辑 `[alpha1, alpha2, alpha3, alpha4, d]` 到物理 `[2, 1, 3, 4, 5]`，符号 `[+, -, -, -, +]`。任何新调试程序必须通过 `ContinuumAxisMapper`，不能按数组下标直接生成 PMAC 脉冲。
 

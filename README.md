@@ -21,6 +21,8 @@ cd /d/project/surgical_continuum_robot/robo-pmac-driver
 
 `--latency-csv` 可省略；去掉 `--execute` 为 dry-run。硬件通信使用配套 `surgical_continuum_robot_pmac` 工程的协议 v2。
 
+driver 默认在每个 PVT 控制周期提交后读取一次五轴编码器快照，当前目标为 50 Hz。可加 `--feedback-hz 10` 降低读取频率。读取和控制共用通信链路，实际频率取决于周期耗时。采集时可通过 5556 状态消息的 `status` 或 CSV 中的 `feedback_new` 和 `feedback_sequence` 区分新样本与复用样本。`feedback_start_ns`、`feedback_end_ns` 是主机 `perf_counter_ns()` 记录的读取起止时间。dry-run 下没有真实反馈，序号为 0。
+
 ### 终端 2：LeRobot / Omega
 
 ```bash
@@ -38,6 +40,17 @@ cd /d/project/surgical_continuum_robot/robo-pmac-driver
 ```
 
 5558 广播供可选的独立仿真使用，无订阅者也可正常遥操作。仿真启动方式见 [并行仿真与复位](docs/parallel_teleop.md)。
+
+### 可选终端 3：同步采集 WiserScope 与五轴反馈
+
+录制时在上面终端 1 的 driver 命令中加 `--acquisition-port 5559`，保留默认每周期反馈。终端 2 不变。单独的本机 PUB 广播不占用 LeRobot 的 5556 状态通道。先关闭其他 WiserScope 录制程序。
+
+```bash
+cd /d/project/surgical_continuum_robot/continuum-data-acquisition
+/d/project/lerobot/.venv/Scripts/python.exe record.py
+```
+
+看到 READY 后按 **F8** 开始，**F9** 保存一段，**F10** 保存、退出采集并导出本地 LeRobot 数据集。热键不控制机器人。默认保存到 `D:/project/lerobot_data/continuum/`。完整字段、对齐规则和离线验证见同级仓库 `continuum-data-acquisition/README.md`。采集程序拒绝把 dry-run 当成真实反馈。
 
 ### 复位
 
@@ -88,7 +101,9 @@ cd /d/project/surgical_continuum_robot/robo-pmac-driver
 
 键盘笛卡尔调试入口为 `apps/teleop_pvt_keyboard_pose.py`。使用时以键盘客户端替代终端 2 的 LeRobot 客户端。
 
-`apps/debug_full_chain.py` 默认离线检查配置映射、IK、电机脉冲及 FK 往返；它不复现 driver 的启动参考、滤波和轨迹保护，不能作为遥操作验收替代。旧的 Omega 直连 PMAC 实验脚本已移除，Omega 统一由 LeRobot 打开。
+`apps/test_continuum_joint_params.py` 通过命令行一次指定两段的弯曲角和弯曲平面角（`--theta-a`、`--phi-a`、`--theta-c`、`--phi-c`，单位为弧度），默认 dry-run。该脚本不支持键盘实时调节。真机执行前需退出 LeRobot 和 driver。
+
+旧的 Omega 直连 PMAC 实验脚本已移除，Omega 统一由 LeRobot 打开。
 
 - [LeRobot 安装与接口](docs/lerobot_integration.md)
 - [机器人接口契约](docs/robot_interface_contract.md)

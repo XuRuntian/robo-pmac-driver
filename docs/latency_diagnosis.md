@@ -715,7 +715,7 @@ performed. Real hardware validation of the new IK policy remains outstanding.
 Validation: 305 automated tests pass, including exact event reproduction,
 whole-cycle feasibility anchoring, rejected-all-trials behavior, unchanged
 permissive-validator behavior, stop/resume integration and independent final
-guard rejection with fake hardware. `apps/debug_full_chain.py --dx 1 --rx 1`
-also passes in default dry-run (mapping [2,1,3,4,5], signs [+,-,-,-,+]; pulse
-roundtrip position residual 0.0886 mm). That utility checks mapping consistency,
-not the guarded runtime policy or actual hardware accuracy.
+guard rejection with fake hardware. A separate dry-run with a 1 mm X offset
+and 1 degree Rx rotation yielded a pulse roundtrip position residual of
+0.0886 mm (mapping [2,1,3,4,5], signs [+,-,-,-,+]). This historical result
+only covers mapping consistency.

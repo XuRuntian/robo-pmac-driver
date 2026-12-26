@@ -61,6 +61,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--bind-host", default="127.0.0.1")
     parser.add_argument("--command-port", type=int, default=5555)
     parser.add_argument("--state-port", type=int, default=5556)
+    parser.add_argument("--acquisition-port", type=int, default=0,
+                        help="Optional local PUB for timestamped recording, e.g. 5559; 0 disables.")
     parser.add_argument("--visual-state-port", type=int, default=0,
                         help="Optional read-only PUB endpoint for viewers, e.g. 5557; 0 disables.")
     parser.add_argument(
@@ -72,8 +74,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--feedback-hz",
         type=float,
-        default=10.0,
-        help="PMAC encoder feedback read rate. State messages are still published at control_hz.",
+        help="PMAC snapshot rate in Hz (default: once per control cycle, at most control_hz).",
     )
     parser.add_argument(
         "--execute",
@@ -138,6 +139,13 @@ def parse_args() -> argparse.Namespace:
 _ONE_SHOT_KINDS = ("hold", "recenter", "straighten")
 
 
+def _feedback_due(cycle: int, feedback_hz: float, control_hz: int) -> bool:
+    """Schedule by control tick so small wake-up jitter cannot skip a snapshot."""
+    if cycle == 0 or feedback_hz == control_hz:
+        return True
+    return math.floor(cycle * feedback_hz / control_hz) > math.floor((cycle - 1) * feedback_hz / control_hz)
+
+
 def _latest_message(socket: zmq.Socket) -> dict[str, Any] | None:
     """Receive one pending message, or None when the socket is empty."""
     try:
@@ -165,6 +173,16 @@ def _drain_messages(socket: zmq.Socket) -> list[dict[str, Any]]:
             messages = [m for m in messages
                         if m.get("kind") in _ONE_SHOT_KINDS] + [message]
     return messages
+
+
+def _mapped_offset(action, frame):
+    """Same two independent command maps as IK. Values are offsets, not measured tip poses."""
+    if action is None:
+        return None
+    xyz = [action["tip_delta_" + axis] for axis in ("x", "y", "z")]
+    rot = [action["tip_delta_" + axis] for axis in ("rx", "ry", "rz")]
+    return (apply_axis_transform(xyz, frame.translation_map, frame.translation_signs).tolist()
+            + apply_axis_transform(rot, frame.rotation_map, frame.rotation_signs).tolist())
 
 
 def _state_from_feedback(
@@ -504,6 +522,9 @@ def _request_shutdown(signum, frame):
 
 def main() -> None:
     args = parse_args()
+    if args.acquisition_port and (not 1 <= args.acquisition_port <= 65535 or
+                                  args.acquisition_port in (args.command_port, args.state_port, args.visual_state_port)):
+        raise ValueError("Acquisition port must be distinct from command/state/visual ports and in 1..65535.")
     if args.visual_state_port and (not 1 <= args.visual_state_port <= 65535 or
                                   args.visual_state_port in (args.command_port, args.state_port)):
         raise ValueError("Visual state port must be distinct from command/state ports and in 1..65535.")
@@ -511,8 +532,6 @@ def main() -> None:
         raise ValueError("Use --live-debug without --shape-debug-hz or --motor-debug-hz to keep the display fixed.")
     if args.watchdog_timeout <= 0.0:
         raise ValueError("--watchdog-timeout must be positive.")
-    if args.feedback_hz <= 0.0:
-        raise ValueError("--feedback-hz must be positive.")
     if args.shape_debug_hz < 0.0:
         raise ValueError("--shape-debug-hz must be non-negative.")
     if args.motor_debug_hz < 0.0:
@@ -536,7 +555,13 @@ def main() -> None:
         )
 
     pmac_cfg = PMACConfig(ip=args.pmac_ip)
+    physical_axes = [index + 1 for index in pmac_cfg.axis_order]
+    print(f"Logical [alpha1, alpha2, alpha3, alpha4, d] -> PMAC {physical_axes} "
+          f"signs={pmac_cfg.axis_signs}", flush=True)
     update_hz = interface_cfg.control_hz
+    feedback_hz = update_hz if args.feedback_hz is None else args.feedback_hz
+    if not 0 < feedback_hz <= update_hz:
+        raise ValueError(f"--feedback-hz must be positive and at most control_hz ({update_hz} Hz).")
     update_interval = 1.0 / update_hz
     # Validate explicit actuator policy before opening the hardware connection.
     max_linear_step_pulses = interface_cfg.insertion_step_limit(
@@ -553,7 +578,6 @@ def main() -> None:
                          interface_cfg.insertion_max_speed_m_s * pmac_cfg.pulses_per_meter,
                          interface_cfg.insertion_max_accel_m_s2 * pmac_cfg.pulses_per_meter,
                          max_linear_step_pulses)
-    feedback_interval = 1.0 / args.feedback_hz
 
     ik = build_continuum_ik(continuum_cfg)
     if interface_cfg.command.orientation_enabled:
@@ -608,7 +632,7 @@ def main() -> None:
                 "python_version": sys.version,
                 "protocol_poll_interval_s": pmac_cfg.poll_interval_s,
                 "execute": args.execute, "control_hz": update_hz,
-                "feedback_hz": args.feedback_hz,
+                "feedback_hz": feedback_hz,
                 "interface_yaml": Path(args.interface_config).read_text(encoding="utf-8"),
                 "continuum_yaml": Path(args.config).read_text(encoding="utf-8"),
                 "axis_order": pmac_cfg.axis_order, "axis_signs": pmac_cfg.axis_signs,
@@ -616,6 +640,26 @@ def main() -> None:
             }, ensure_ascii=True) + "\n")
         old_sigterm = signal.signal(signal.SIGTERM, _request_shutdown)
         cleanup.callback(signal.signal, signal.SIGTERM, old_sigterm)
+        acquisition = None
+        if args.acquisition_port:
+            # Bind before hardware startup. Never share the load-balanced PUSH socket with a recorder.
+            pub_context = zmq.Context()
+            cleanup.callback(pub_context.term)
+            acquisition = pub_context.socket(zmq.PUB)
+            cleanup.callback(acquisition.close, linger=0)
+            acquisition.setsockopt(zmq.SNDHWM, 500)
+            endpoint = f"tcp://127.0.0.1:{args.acquisition_port}"
+            acquisition.bind(endpoint)
+            print(f"Acquisition PUB: {endpoint}")
+            run_ns = time.perf_counter_ns()
+            acquisition_mapping = {
+                "physical_axes": physical_axes,
+                "axis_signs": pmac_cfg.axis_signs,
+                "translation_map": interface_cfg.frame.translation_map,
+                "translation_signs": interface_cfg.frame.translation_signs,
+                "rotation_map": interface_cfg.frame.rotation_map,
+                "rotation_signs": interface_cfg.frame.rotation_signs,
+            }
         robot = PMACRobotController(pmac_cfg) if args.execute else None
         if robot is not None:
             cleanup.callback(robot.close)
@@ -711,7 +755,6 @@ def main() -> None:
             visual_socket.setsockopt(zmq.LINGER, 0)
             visual_socket.setsockopt(zmq.SNDHWM, 1)
             visual_socket.bind(f"tcp://{args.bind_host}:{args.visual_state_port}")
-        last_visual_feedback = time.perf_counter()
 
         last_command_time: float | None = None
         watchdog_holding = True
@@ -721,6 +764,7 @@ def main() -> None:
         straighten_ramp = None
         straighten_previous_logical = None
         last_operator_action = None
+        operator_ns = None
         reset_gate_action = None
         last_command_error = ""
         feedback_valid = True
@@ -739,12 +783,11 @@ def main() -> None:
         previous_command = None
         trace_raw_action = {}
         trace_previous_start = None
-        trace_feedback_start = None
-        trace_feedback_end = None
+        feedback_sequence = 0
+        feedback_start_ns = feedback_end_ns = None
         trace_previous_log_ms = 0.0
         trace_previous_sleep_requested_ms = 0.0
         trace_previous_sleep_actual_ms = 0.0
-        next_feedback = time.perf_counter()
         next_call = time.perf_counter()
         state_sequence = 0
         next_shape_debug = time.perf_counter()
@@ -768,6 +811,7 @@ def main() -> None:
         mode = "EXECUTE" if args.execute else "DRY-RUN"
         print(
             f"Continuum driver server [{mode}] | control={update_hz} Hz | "
+            f"feedback target={feedback_hz:g} Hz | "
             f"commands=tcp://{args.bind_host}:{args.command_port} | "
             f"state=tcp://{args.bind_host}:{args.state_port}"
         )
@@ -789,7 +833,7 @@ def main() -> None:
             start_time = time.perf_counter()
             while True:
                 now = time.perf_counter()
-                trace_fresh = False
+                feedback_new = False
                 trace_submit_start = trace_submit_end = None
                 trace_receive_kind = ""
                 pending_messages = _drain_messages(command_socket)
@@ -887,6 +931,7 @@ def main() -> None:
                                       "this is a command cap, not a motor limit.", flush=True)
                             trace_raw_action = dict(action)
                             last_operator_action = dict(action)
+                            operator_ns = time.perf_counter_ns()
                             watchdog_holding = False
                         last_command_time = now
                         trace_receive_kind = kind
@@ -1032,6 +1077,8 @@ def main() -> None:
                         applied_command=command_filter.applied_command())
                     raise
 
+                if acquisition is not None:
+                    submit_ns = time.perf_counter_ns()
                 if robot is not None:
                     trace_submit_start = time.perf_counter() if latency_file else None
                     robot.move_pvt_stream(
@@ -1040,24 +1087,23 @@ def main() -> None:
                         move_time=update_interval * 1000.0,
                     )
                     trace_submit_end = time.perf_counter() if latency_file else None
-                    if now >= next_feedback:
-                        trace_feedback_start = time.perf_counter() if latency_file else None
+                    if _feedback_due(state_sequence, feedback_hz, update_hz):
+                        feedback_start_ns = time.perf_counter_ns()
                         candidate_feedback = robot.read_positions()
-                        last_visual_feedback = time.perf_counter()
+                        feedback_end_ns = time.perf_counter_ns()
                         error_counts = getattr(robot, "last_axis5_error_abs_counts", None)
                         if interface_cfg.insertion_error_stop_m is not None and (
                                 error_counts is None or error_counts < 0 or
                                 error_counts / pmac_cfg.pulses_per_meter >= interface_cfg.insertion_error_stop_m):
                             raise RuntimeError(f"Insertion following error stop: {error_counts} counts; "
                                                "abort requested, no automatic return.")
-                        trace_feedback_end = time.perf_counter() if latency_file else None
-                        trace_fresh = True
+                        feedback_sequence += 1
+                        feedback_new = True
                         if any(candidate_feedback):
                             feedback_pulses = candidate_feedback
                             feedback_valid = True
                         else:
                             raise RuntimeError("PMAC returned invalid all-zero feedback during motion.")
-                        next_feedback = now + feedback_interval
                 else:
                     feedback_pulses = list(pvt_command.target_pulses)
 
@@ -1081,6 +1127,11 @@ def main() -> None:
                         None if command_age_s is None else command_age_s * 1000.0
                     ),
                     "feedback_valid": feedback_valid,
+                    "feedback_hz": feedback_hz,
+                    "feedback_new": feedback_new,
+                    "feedback_sequence": feedback_sequence,
+                    "feedback_start_ns": feedback_start_ns,
+                    "feedback_end_ns": feedback_end_ns,
                     "linear_axis_locked": args.lock_linear_axis,
                     "rotation_command_limited": command_filter.rotation_command_limited,
                     "insertion_profile_remaining_m": None if insertion_segment is None else insertion_segment.remaining_counts / pmac_cfg.pulses_per_meter,
@@ -1112,6 +1163,21 @@ def main() -> None:
                     state_socket.send_json(state_message, flags=zmq.NOBLOCK)
                 except zmq.Again:
                     pass
+                if acquisition is not None:
+                    sample = {
+                        "schema": 1, "run_ns": run_ns, "sequence": state_sequence,
+                        "operator_ns": operator_ns, "submit_ns": submit_ns,
+                        "operator": _mapped_offset(last_operator_action, interface_cfg.frame),
+                        "tip": _mapped_offset(applied_action, interface_cfg.frame),
+                        "axes": [state[f"axis_{i}_pos"] for i in range(1, 6)],
+                        "base_pulses": list(map(int, base_pulses)),
+                        "mapping": acquisition_mapping,
+                        "status": status,
+                    }
+                    try:
+                        acquisition.send_json(sample, flags=zmq.NOBLOCK)
+                    except zmq.Again:
+                        pass  # Subscribers detect gaps by sequence, control never waits.
 
                 if args.motor_debug_hz > 0.0 and now >= next_motor_debug:
                     _, tip_mm = _dominant_tip_label(applied_action)
@@ -1177,7 +1243,8 @@ def main() -> None:
                         state_sequence, [state[f'axis_{i}_pos'] for i in range(1,6)],
                         axis_mapper.pulses_to_logical(base_pulses, pvt_command.target_pulses),
                         tendon_mapper.model, execute=args.execute,
-                        feedback_age_s=(time.perf_counter()-last_visual_feedback if robot else 0.),
+                        feedback_age_s=((time.perf_counter_ns() - feedback_end_ns) / 1e9
+                                        if feedback_end_ns is not None else 0.),
                     )
                     try:
                         visual_socket.send_json(visual, flags=zmq.NOBLOCK)
@@ -1188,6 +1255,8 @@ def main() -> None:
                 last_target_velocities = list(pvt_command.velocities)
                 if latency_file is not None:
                     trace_log_start = time.perf_counter()
+                    trace_feedback_start = None if feedback_start_ns is None else feedback_start_ns / 1e9
+                    trace_feedback_end = None if feedback_end_ns is None else feedback_end_ns / 1e9
                     cached = getattr(getattr(robot, "protocol", None), "last_pvt_status", None)
                     def relative(value):
                         return None if value is None else value - start_time
@@ -1204,10 +1273,13 @@ def main() -> None:
                         "submit_start_s": relative(trace_submit_start),
                         "submit_end_s": relative(trace_submit_end),
                         "submit_ms": None if trace_submit_start is None else (trace_submit_end - trace_submit_start) * 1000,
-                        "feedback_new": trace_fresh,
+                        "feedback_new": feedback_new,
+                        "feedback_sequence": feedback_sequence,
+                        "feedback_start_ns": feedback_start_ns,
+                        "feedback_end_ns": feedback_end_ns,
                         "feedback_request_start_s": relative(trace_feedback_start),
                         "feedback_request_end_s": relative(trace_feedback_end),
-                        "feedback_ms": (trace_feedback_end - trace_feedback_start) * 1000 if trace_fresh else None,
+                        "feedback_ms": (feedback_end_ns - feedback_start_ns) / 1e6 if feedback_new else None,
                         "feedback_age_since_read_ms": None if trace_feedback_end is None else (trace_log_start - trace_feedback_end) * 1000,
                         "queued_at_ack": None if cached is None else cached.queued,
                         "insertion_sampled_error_counts": (None if robot is None else getattr(robot, "last_axis5_error_abs_counts", None)),
@@ -1236,7 +1308,7 @@ def main() -> None:
                     protocol = getattr(robot, "protocol", None)
                     for prefix, metric in (
                         ("pvt", getattr(protocol, "last_submit_timing", None)),
-                        ("snapshot", getattr(protocol, "last_snapshot_timing", None) if trace_fresh else None),
+                        ("snapshot", getattr(protocol, "last_snapshot_timing", None) if feedback_new else None),
                     ):
                         for field in TransactionTiming.__dataclass_fields__:
                             trace_row[f"{prefix}_{field}"] = None if metric is None else getattr(metric, field)

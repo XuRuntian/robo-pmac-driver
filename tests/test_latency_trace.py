@@ -13,6 +13,88 @@ server = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(server)
 
 
+def test_acquisition_uses_both_live_frame_maps(monkeypatch):
+    monkeypatch.chdir(ROOT)
+    frame = server.load_robot_interface_config("config/robot_interface.yaml").frame
+    command = dict(zip(("tip_delta_" + s for s in ("x", "y", "z", "rx", "ry", "rz")), range(1, 7)))
+    assert server._mapped_offset(command, frame) == [-3, -1, 2, 6, 4, 5]
+    assert server._mapped_offset(None, frame) is None
+
+
+@pytest.mark.parametrize("port", ["5555", "5556", "5557", "65536", "-1"])
+def test_acquisition_port_checked_before_hardware(port, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["driver", "--execute", "--acquisition-port", port,
+                                      "--visual-state-port", "5557"])
+    monkeypatch.setattr(server, "PMACRobotController", lambda _: pytest.fail("opened hardware"))
+    with pytest.raises(ValueError, match="Acquisition port"):
+        server.main()
+
+
+def test_acquisition_live_pub_with_mock_controller(monkeypatch):
+    import socket
+    import zmq
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setattr(sys, "argv", ["driver", "--execute", "--no-reset-keys",
+                                      "--command-port", "0", "--state-port", "0",
+                                      "--acquisition-port", str(port)])
+    counts = [1000, 2000, 3000, 4000, 1000000]
+    fake = SimpleNamespace(base_positions=counts.copy(), pvt_axis5_max_step=3000,
+                           safe_boot_and_home=lambda: None, close=lambda: None,
+                           read_positions=lambda: counts.copy(), last_axis5_error_abs_counts=0,
+                           move_pvt_stream=lambda **kwargs: None)
+    monkeypatch.setattr(server, "PMACRobotController", lambda _: fake)
+    rows = []
+    with zmq.Context() as context, context.socket(zmq.SUB) as sub:
+        sub.setsockopt(zmq.SUBSCRIBE, b"")
+        sub.connect(f"tcp://127.0.0.1:{port}")
+        cycles = 0
+
+        def receive(_):
+            nonlocal cycles
+            cycles += 1
+            while sub.poll(0):
+                rows.append(sub.recv_json())
+            if len(rows) >= 3 or cycles >= 75:
+                raise KeyboardInterrupt
+            action = {"tip_delta_" + key: 0.0 for key in ("x", "y", "z", "rx", "ry", "rz")}
+            action["tip_delta_x"] = .001
+            return [dict(protocol_version=1, kind="command", action=action)]
+
+        monkeypatch.setattr(server, "_drain_messages", receive)
+        server.main()
+    assert len(rows) >= 3
+    for row in rows:
+        st = row["status"]
+        assert st["feedback_new"] and st["feedback_sequence"] == row["sequence"] + 1
+        assert row["operator_ns"] <= row["submit_ns"] <= st["feedback_start_ns"] <= st["feedback_end_ns"]
+        assert row["operator"] == [0, -.001, 0, 0, 0, 0]
+        assert -.001 <= row["tip"][1] < 0
+        assert st["feedback_pulses"] == counts
+        assert row["axes"][:4] == [0] * 4
+        assert row["axes"][4] == pytest.approx(8000000 / server.PMACConfig().pulses_per_meter)
+
+
+@pytest.mark.parametrize("hz", [10, 25, 30, 50])
+def test_snapshot_schedule_tracks_requested_rate_without_skipping_cycles(hz):
+    reads = [i for i in range(500) if server._feedback_due(i, hz, 50)]
+    assert reads[0] == 0
+    assert len(reads) == hz * 10
+    assert all(50 // hz <= b - a <= (50 + hz - 1) // hz for a, b in zip(reads, reads[1:]))
+
+
+@pytest.mark.parametrize("hz", ["0", "-1", "nan", "inf", "51"])
+def test_invalid_feedback_rate_rejected_before_hardware(hz, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setattr(sys, "argv", ["driver", "--execute", "--feedback-hz", hz])
+    monkeypatch.setattr(server, "PMACRobotController", lambda _: pytest.fail("opened hardware"))
+    with pytest.raises(ValueError, match="feedback-hz"):
+        server.main()
+
+
 @pytest.mark.parametrize("mock_execute", [False, True])
 @pytest.mark.parametrize("wait_mode", ["system", "windows-highres"])
 @pytest.mark.parametrize("profile_trial", [False, True, 'stop_priority'])
@@ -61,6 +143,7 @@ def test_trace_dry_run_keeps_feedback_unknown_and_records_hold(tmp_path, monkeyp
         metadata = json.loads(f.readline()[2:])
         rows = list(csv.DictReader(f))
     assert metadata["execute"] is mock_execute
+    assert metadata["feedback_hz"] == metadata["control_hz"] == 50
     assert metadata["latency_schema"] == 2
     assert metadata['wait_mode'] == wait_mode
     assert len(rows) == 4
@@ -77,7 +160,9 @@ def test_trace_dry_run_keeps_feedback_unknown_and_records_hold(tmp_path, monkeyp
         if wait_mode == 'windows-highres':
             assert callable(fake.protocol.sleep_fn)
         assert fake.protocol.trace_enabled
-        assert rows[0]["feedback_new"] == "True"
+        assert all(row["feedback_new"] == "True" for row in rows)
+        assert [int(row["feedback_sequence"]) for row in rows] == [1, 2, 3, 4]
+        assert all(0 < int(row["feedback_start_ns"]) <= int(row["feedback_end_ns"]) for row in rows)
         assert all(r["feedback_p1"] == "1000" and r["queued_at_ack"] == "7" for r in rows)
         for row in rows:
             assert float(row["pvt_sleep_ms"]) == 15
@@ -88,6 +173,7 @@ def test_trace_dry_run_keeps_feedback_unknown_and_records_hold(tmp_path, monkeyp
         assert all(r["pvt_sleep_ms"] == '' and r["snapshot_read_ms"] == '' for r in rows)
         assert all(r["feedback_p1"] == "" and r["queued_at_ack"] == "" for r in rows)
         assert all(r["feedback_new"] == "False" for r in rows)
+        assert all(r["feedback_sequence"] == "0" and not r["feedback_end_ns"] for r in rows)
     assert float(rows[0]["raw_tip_delta_x"]) == .001
     if profile_trial == 'stop_priority':
         assert rows[0]['input_holding'] == 'True'

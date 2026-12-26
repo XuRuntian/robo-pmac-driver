@@ -64,7 +64,7 @@ def test_absolute_insertion_reference_preserves_startup_and_allows_retreat():
 
 def test_reference_rejection_during_startup_closes_robot(monkeypatch):
     args = SimpleNamespace(
-        visual_state_port=0, live_debug=False, latency_csv=None,
+        acquisition_port=0, visual_state_port=0, live_debug=False, latency_csv=None,
         watchdog_timeout=.2, feedback_hz=10,
         shape_debug_hz=0, motor_debug_hz=0, motor_debug_min_tip_mm=.5,
         motor_debug_min_rotation_rad=.01, motor_debug_change_pulses=1000,
