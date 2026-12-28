@@ -41,7 +41,7 @@ actuation:
   phi_c_sign: -1
   # Test the opposing C zero direction observed at both 0 and 90 degrees.
   # Set to 0 and restart for the previous mapping. Keep both signs unchanged.
-  phi_c_offset_deg: 180
+  phi_c_offset_deg: 0
 
 control:
   update_hz: 50
