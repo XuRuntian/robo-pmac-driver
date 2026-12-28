@@ -1,6 +1,31 @@
 """Geometry-only mirror for the existing single-arm MJCF. No physics stepping."""
+from contextlib import contextmanager
 import math
+import threading
+
 import numpy as np
+
+from continuum_sdk.kinematics.dls_ik import u_to_qu
+
+
+def shape_replay_joint(message):
+    """Extract only the equivalent joint vector from a read-only shape replay."""
+    if (not isinstance(message, dict) or message.get('kind') != 'continuum_shape_feedback'
+            or type(message.get('version')) is not int or message['version'] != 1
+            or message.get('source') != 'replay' or message.get('frame') != 'robot'):
+        raise ValueError('Expected continuum_shape_feedback v1 replay in the robot frame.')
+    if (not isinstance(message.get('session'), str) or not message['session']
+            or type(message.get('sequence')) is not int or message['sequence'] < 0):
+        raise ValueError('Invalid shape replay session or sequence.')
+    if 'bend_convention' in message and message['bend_convention'] not in ('driver', 'opposed'):
+        raise ValueError('Unknown encoder bend convention in shape replay.')
+    joint = np.asarray(message.get('feedback_joint'))
+    qu = np.asarray(message.get('feedback_qu'))
+    if any(v.shape != (5,) or v.dtype.kind not in 'iuf' or not np.isfinite(v).all()
+           for v in (joint, qu)) or not np.allclose(u_to_qu(joint), qu, atol=1e-10, rtol=0):
+        raise ValueError('Invalid or inconsistent shape replay joints.')
+    # KinematicMirror already handles the signs and swapped distal tendon axes.
+    return joint
 
 
 class KinematicMirror:
@@ -39,6 +64,24 @@ class KinematicMirror:
         self.update([0,0,0,0,0])
         # The model's initial drawing is not an incoming source pose.
         self._display_reference = None
+
+    @contextmanager
+    def viewer(self):
+        """Keep the model alive until the passive window has released its GL context."""
+        from mujoco.viewer import launch_passive
+
+        # MuJoCo 3.17 closes asynchronously. Exiting Python while its renderer
+        # is still running can race GLFW teardown after a finite replay.
+        before = set(threading.enumerate())
+        workers = []
+        try:
+            with launch_passive(self.model, self.data, show_left_ui=False, show_right_ui=False) as viewer:
+                workers = [t for t in threading.enumerate() if t not in before and t.daemon
+                           and '_launch_internal' in t.name]
+                yield viewer
+        finally:
+            for worker in workers:
+                worker.join(timeout=5.)
 
     def update(self, joint, *, display_gain=1.0):
         values = np.asarray(joint, dtype=float)

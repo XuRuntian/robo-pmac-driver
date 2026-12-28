@@ -141,6 +141,33 @@ The viewer uses the sibling project's model and requires MuJoCo. It does not
 open Omega or PMAC. Target/feedback displays are model reconstructions, not
 measured robot shape; independent ideal simulation is not a hardware feedback mirror.
 
+## Offline shape replay in the viewer
+
+The optional `shape-replay` source reads `continuum_shape_feedback` v1 on
+`tcp://127.0.0.1:5560`. It accepts only recorded estimates in the robot frame.
+The viewer uses the equivalent five joint values at unit scale. The last pose
+freezes on timeout. This path does not start the PMAC server or send commands.
+The joint order is `[d, theta_a, phi_a, theta_c, phi_c]` in metres and radians.
+Here `feedback_joint` represents estimated geometry. The optional
+`bend_convention` reports the estimator's encoder input model (`opposed` or
+`driver`). The viewer displays this label and applies no extra C rotation.
+
+From this repository, with the sibling camera simulator installed, start the viewer.
+
+```bash
+PYTHONPATH=src uv run --no-sync --with 'mujoco>=3.9,<4' \
+  python apps/view_robot_mujoco.py --source shape-replay --view tip \
+  --xml ../continuum-camera-sim/model/continuum_robot/mjcf/scene_main.xml
+```
+
+In a second terminal, publish a recording from `continuum-state-estimation`.
+
+```bash
+uv run --no-sync continuum-shape-feedback publish --imm-dir outputs/imm/221549
+```
+
+The existing `ideal`, `target` and `feedback` sources still default to port 5557.
+
 ## Diagnostics
 
 `--live-debug` shows the current IK and execution state. `--latency-csv` records
