@@ -107,6 +107,7 @@ def main(argv=None):
     guard = RotaryTargetGuard(axis, interface.rotary_target_stop_rad_s)
     print("EXECUTE" if args.execute else "DRY-RUN", "| logical alpha1..4,d -> PMAC",
           [i + 1 for i in axis.axis_order], "signs", axis.axis_signs)
+    print(f"C tendon offset: {cfg.actuation.phi_c_offset_deg:g} deg (config/continuum.yaml)", flush=True)
     rate = args.bend_deg_per_s
     print(f"Fixed phi A/C {planes} deg | bend {rate:g} deg/s "
           f"(Shift {rate * args.fine_scale:g}, Ctrl {rate * args.coarse_scale:g})")

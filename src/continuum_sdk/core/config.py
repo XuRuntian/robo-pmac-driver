@@ -60,6 +60,7 @@ class ContinuumActuationConfig:
     spool_diameter_m: float
     phi_a_sign: int = 1
     phi_c_sign: int = 1
+    phi_c_offset_deg: float = 0.0
 
 
 @dataclass(frozen=True)

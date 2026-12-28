@@ -585,6 +585,7 @@ def main() -> None:
     else:
         ik.task_mode = "position"
     tendon_mapper = build_tendon_mapper(continuum_cfg)
+    print(f"C tendon offset: {continuum_cfg.actuation.phi_c_offset_deg:g} deg ({args.config})", flush=True)
     axis_mapper = ContinuumAxisMapper(
         pulses_per_rad=pmac_cfg.pulses_per_rad,
         pulses_per_meter=pmac_cfg.pulses_per_meter,

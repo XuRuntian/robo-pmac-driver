@@ -109,7 +109,8 @@ def main() -> None:
         print(f"Continuum joint-parameter diagnostic [{mode}]")
         print(f"Target joint: {joint_label(joint)}")
         print(f"Joint -> tendon phi signs: A={tendon_mapper.model.phi_a_sign:+d}, "
-              f"C={tendon_mapper.model.phi_c_sign:+d} (no zero-angle offsets)")
+              f"C={tendon_mapper.model.phi_c_sign:+d}")
+        print(f"C tendon offset: {continuum_cfg.actuation.phi_c_offset_deg:g} deg ({args.config})")
         print("Ramp directly to target, hold, then return to startup reference.")
         print(f"Actuation: hole_radius={tendon_mapper.model.r_hole:.6f} m, "
               f"spool_diameter={tendon_mapper.model.d_spool:.6f} m")

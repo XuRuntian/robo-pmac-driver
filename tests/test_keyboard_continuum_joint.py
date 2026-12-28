@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -63,6 +64,20 @@ def test_negative_bend_uses_opposite_direction_for_each_section():
     np.testing.assert_allclose(np.degrees(target), [0, 10, 90, 25, 90])
 
 
+@pytest.mark.parametrize("plane", [0., 90.])
+@pytest.mark.parametrize("key,old_key", [("q", "q"), ("w", "w"), ("a", "s"), ("s", "a")])
+def test_half_turn_reverses_only_c_keys(plane, key, old_key):
+    cfg = load_continuum_config()
+
+    def logical(letter, offset):
+        actuation = replace(cfg.actuation, phi_c_offset_deg=offset)
+        mapper = build_tendon_mapper(replace(cfg, actuation=actuation))
+        bends = jog.step_bends((0., 0.), {letter}, 5., (None, None))
+        return mapper.to_axis_targets(jog.joint_target(bends, (plane, plane)))
+
+    np.testing.assert_allclose(logical(key, 180.), logical(old_key, 0.), atol=1e-12)
+
+
 @pytest.mark.parametrize("planes", [(90, 90), (0, 0), (90, 0), (45, -30)])
 def test_motors_are_continuous_across_zero_in_both_directions(planes):
     tendon = build_tendon_mapper(load_continuum_config())
@@ -103,6 +118,7 @@ def test_dry_run_never_opens_hardware(monkeypatch, capsys):
     controller.assert_not_called()
     output = capsys.readouterr().out
     assert "[2, 1, 3, 4, 5] signs [1, -1, -1, -1, 1]" in output
+    assert f"C tendon offset: {load_continuum_config().actuation.phi_c_offset_deg:g} deg" in output
     assert "-0.40 deg" in output and "+0.40 deg" in output
 
 

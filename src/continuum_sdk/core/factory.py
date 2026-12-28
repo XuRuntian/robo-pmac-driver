@@ -48,5 +48,6 @@ def build_tendon_mapper(cfg: ContinuumConfig) -> ContinuumTendonMapper:
             spool_diameter=cfg.actuation.spool_diameter_m,
             phi_a_sign=cfg.actuation.phi_a_sign,
             phi_c_sign=cfg.actuation.phi_c_sign,
+            phi_c_offset_deg=cfg.actuation.phi_c_offset_deg,
         ),
     )

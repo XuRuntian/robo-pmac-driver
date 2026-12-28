@@ -88,6 +88,7 @@ class TDRCJointMotorModel:
         motor_direction_map: Optional[dict[int, int]] = None,
         phi_a_sign: int = 1,
         phi_c_sign: int = 1,
+        phi_c_offset_deg: float = 0.0,
     ) -> None:
         if hole_radius <= 0.0:
             raise ValueError("hole_radius must be positive.")
@@ -104,6 +105,9 @@ class TDRCJointMotorModel:
             raise ValueError("phi_a_sign and phi_c_sign must be +1 or -1.")
         self.phi_a_sign = phi_a_sign
         self.phi_c_sign = phi_c_sign
+        if type(phi_c_offset_deg) not in (int, float) or not math.isfinite(phi_c_offset_deg):
+            raise ValueError("phi_c_offset_deg must be a finite number in degrees.")
+        self.phi_c_offset_rad = math.radians(math.remainder(phi_c_offset_deg, 360.0))
         self._ideal_to_real = self._validate_motor_index_map(motor_index_map)
         self._real_direction = self._validate_motor_direction_map(motor_direction_map)
         self._real_to_ideal = {real_idx: ideal_idx for ideal_idx, real_idx in self._ideal_to_real.items()}
@@ -161,11 +165,14 @@ class TDRCJointMotorModel:
             u_cy=s * joint.theta_c * math.sin(joint.phi_c),
         )
 
+    def _tendon_planes(self, joint: JointSpace) -> tuple[float, float]:
+        """Rotate only C's local contribution, leaving A's pass-through unchanged."""
+        return self.phi_a_sign * joint.phi_a, self.phi_c_sign * joint.phi_c + self.phi_c_offset_rad
+
     def joint_to_tendon_lengths(self, joint: JointSpace) -> TendonLengths:
         r = self.r_hole
-        # Convert public joint angles to calibrated tendon-plane angles once.
-        phi_a, theta_a = self.phi_a_sign * joint.phi_a, joint.theta_a
-        phi_c, theta_c = self.phi_c_sign * joint.phi_c, joint.theta_c
+        phi_a, phi_c = self._tendon_planes(joint)
+        theta_a, theta_c = joint.theta_a, joint.theta_c
 
         dl1 = r * theta_a * math.cos(self.gamma_a(1) - phi_a)
         dl2 = r * theta_a * math.cos(self.gamma_a(2) - phi_a)
@@ -193,8 +200,8 @@ class TDRCJointMotorModel:
 
     def joint_to_motor_angles(self, joint: JointSpace) -> MotorAngles:
         K = self.K
-        phi_a, theta_a = self.phi_a_sign * joint.phi_a, joint.theta_a
-        phi_c, theta_c = self.phi_c_sign * joint.phi_c, joint.theta_c
+        phi_a, phi_c = self._tendon_planes(joint)
+        theta_a, theta_c = joint.theta_a, joint.theta_c
 
         alpha1 = -K * theta_a * math.cos(phi_a)
         alpha2 = -K * theta_a * math.sin(phi_a)
@@ -230,14 +237,18 @@ class TDRCJointMotorModel:
 
         theta_c = math.sqrt(u * u + v * v)
         singular_c = is_singular_theta(theta_c, self.zero_eps)
-        phi_c = 0.0 if singular_c else wrap_to_pi(math.atan2(u + v, u - v))
+        # Undo the offset after decoupling. A straight C has no preferred plane.
+        phi_c = 0.0
+        if not singular_c:
+            plane_c = wrap_to_pi(math.atan2(u + v, u - v))
+            phi_c = wrap_to_pi(self.phi_c_sign * (plane_c - self.phi_c_offset_rad))
 
         return RecoveredJointSpace(
             # Remove proximal coupling above in tendon coordinates first;
             # only then convert both recovered angles to public joint space.
             phi_a=wrap_to_pi(self.phi_a_sign * phi_a),
             theta_a=theta_a,
-            phi_c=wrap_to_pi(self.phi_c_sign * phi_c),
+            phi_c=phi_c,
             theta_c=theta_c,
             singular_a=singular_a,
             singular_c=singular_c,

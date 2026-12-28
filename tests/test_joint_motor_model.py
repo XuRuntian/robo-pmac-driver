@@ -1,7 +1,10 @@
 import math
+from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
 from continuum_sdk.control.tendon_mapper import ContinuumTendonMapper
 from continuum_sdk.control.axis_mapper import ContinuumAxisMapper
@@ -87,17 +90,35 @@ def test_factory_uses_configured_actuation_parameters() -> None:
     assert_close(mapper.model.d_spool, cfg.actuation.spool_diameter_m)
     assert mapper.model.phi_a_sign == cfg.actuation.phi_a_sign == -1
     assert mapper.model.phi_c_sign == cfg.actuation.phi_c_sign == -1
+    assert_angle_close(mapper.model.phi_c_offset_rad, math.radians(cfg.actuation.phi_c_offset_deg))
 
 
+def test_legacy_config_without_offset_keeps_previous_mapping(tmp_path):
+    data = yaml.safe_load(Path("config/continuum.yaml").read_text(encoding="utf-8"))
+    data["actuation"].pop("phi_c_offset_deg", None)
+    path = tmp_path / "legacy.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    model = build_tendon_mapper(load_continuum_config(path)).model
+    assert model.phi_c_offset_rad == 0.
+    q = JointSpace(theta_a=.3, phi_a=.6, theta_c=.1, phi_c=-.4)
+    old = TDRCJointMotorModel(model.r_hole, model.d_spool, phi_a_sign=-1, phi_c_sign=-1)
+    assert model.joint_to_motor_angles(q) == old.joint_to_motor_angles(q)
+
+
+@pytest.mark.parametrize("offset", [0., 180.])
 @pytest.mark.parametrize("phi", [0., math.pi / 2, -math.pi / 2])
 @pytest.mark.parametrize("theta_c", [0., .25])
-def test_corrected_coupling_matches_hardware_reverse_trial(phi, theta_c):
-    model = build_tendon_mapper(load_continuum_config("config/continuum.yaml")).model
+def test_corrected_coupling_matches_hardware_reverse_trial(phi, theta_c, offset):
+    cfg = load_continuum_config()
+    actuation = replace(cfg.actuation, phi_c_offset_deg=offset)
+    model = build_tendon_mapper(replace(cfg, actuation=actuation)).model
     joint = JointSpace(theta_a=.2, phi_a=phi, theta_c=theta_c, phi_c=.4)
     pa, pc = -phi, -.4
     k = model.K
     old_a_distal = -k * .2 * np.cos(np.array([math.pi/4, 3*math.pi/4]) - pa)
     c_distal = -k * theta_c * np.cos(np.array([math.pi/4, 3*math.pi/4]) - pc)
+    if offset == 180.:
+        c_distal = -c_distal
     motor = model.joint_to_motor_angles(joint)
     assert np.allclose(motor.as_tuple(), [
         -k*.2*math.cos(pa), -k*.2*math.sin(pa),
@@ -109,19 +130,22 @@ def test_corrected_coupling_matches_hardware_reverse_trial(phi, theta_c):
         assert_angle_close(recovered.phi_c, .4)
     else:
         assert recovered.singular_c
+        assert recovered.phi_c == 0.
     tendon = model.joint_to_tendon_lengths(joint)
     assert_close(tendon.dl5, -tendon.dl7)
     assert_close(tendon.dl6, -tendon.dl8)
 
 
+@pytest.mark.parametrize("offset", [0., 180., -37.5])
 @pytest.mark.parametrize("signs", [(1, 1), (-1, 1), (1, -1), (-1, -1)])
 @pytest.mark.parametrize("angles", [(0., 0.), (.3, -.7), (-1.57, 1.57)])
-def test_calibrated_phi_mapping_preserves_coupling_and_roundtrip(signs, angles):
-    model = TDRCJointMotorModel(R_HOLE, D_SPOOL, phi_a_sign=signs[0], phi_c_sign=signs[1])
+def test_calibrated_phi_mapping_preserves_coupling_and_roundtrip(signs, angles, offset):
+    model = TDRCJointMotorModel(R_HOLE, D_SPOOL, phi_a_sign=signs[0], phi_c_sign=signs[1],
+                               phi_c_offset_deg=offset)
     legacy = TDRCJointMotorModel(R_HOLE, D_SPOOL)
     joint = JointSpace(theta_a=.4, phi_a=angles[0], theta_c=.2, phi_c=angles[1])
     drive_joint = JointSpace(theta_a=.4, phi_a=signs[0]*angles[0],
-                             theta_c=.2, phi_c=signs[1]*angles[1])
+                             theta_c=.2, phi_c=signs[1]*angles[1] + math.radians(offset))
     motor = model.joint_to_motor_angles(joint)
     assert np.allclose(motor.as_tuple(), legacy.joint_to_motor_angles(drive_joint).as_tuple())
     tendon_motor = model.tendon_lengths_to_motor_angles(model.joint_to_tendon_lengths(joint))
@@ -133,6 +157,12 @@ def test_calibrated_phi_mapping_preserves_coupling_and_roundtrip(signs, angles):
     assert_angle_close(recovered.phi_c, joint.phi_c)
     # CC coordinates represent public/model joint space, not tendon calibration.
     assert model.joint_to_cc_components(joint) == legacy.joint_to_cc_components(joint)
+
+
+@pytest.mark.parametrize("bad", [True, None, "180", float("inf"), float("nan")])
+def test_invalid_c_offset_rejected(bad):
+    with pytest.raises(ValueError, match="phi_c_offset_deg"):
+        TDRCJointMotorModel(R_HOLE, D_SPOOL, phi_c_offset_deg=bad)
 
 
 @pytest.mark.parametrize("sign", [0, 2, -2, .5, float("nan")])

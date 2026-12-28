@@ -16,6 +16,7 @@ from continuum_sdk.control.axis_mapper import ContinuumAxisMapper
 from continuum_sdk.control.pvt_mapper import ContinuumPVTMapper
 from continuum_sdk.core.config_loader import load_continuum_config
 from continuum_sdk.core.factory import build_continuum_ik, build_tendon_mapper
+from continuum_sdk.kinematics.dls_ik import u_to_qu
 from continuum_sdk.kinematics.joint_motor_model import JointSpace
 from pmac_sdk.core.config_model import PMACConfig
 
@@ -39,6 +40,8 @@ def test_mapper_commits_clipped_command_as_next_ik_seed():
     mapper.commit_pulses(pulses)
     assert abs(ik.u[0] - 3000 / pmac.pulses_per_meter) < 1e-12
     assert abs(ik.u[1] - requested[1]) < 2e-6
+    # The next IK seed must preserve both bends after insertion clipping.
+    np.testing.assert_allclose(u_to_qu(ik.u)[1:], u_to_qu(requested)[1:], atol=4e-6, rtol=0.)
     assert np.allclose(mapper._prev_axis_targets, axes.pulses_to_logical([0] * 5, pulses))
 
 
