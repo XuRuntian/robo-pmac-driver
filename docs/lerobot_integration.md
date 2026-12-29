@@ -150,7 +150,11 @@ freezes on timeout. This path does not start the PMAC server or send commands.
 The joint order is `[d, theta_a, phi_a, theta_c, phi_c]` in metres and radians.
 Here `feedback_joint` represents estimated geometry. The optional
 `bend_convention` reports the estimator's encoder input model (`opposed` or
-`driver`). The viewer displays this label and applies no extra C rotation.
+`driver`). With `opposed`, the optional `c0_driver_rad` pair records the
+nominal C bend at frame zero. The estimator has already reversed the C changes
+about that reference. Older `opposed` recordings use a zero reference.
+The viewer consumes the geometry directly, without applying another offset or
+rotation. The replay reference is independent of the driver's tendon offset.
 
 From this repository, with the sibling camera simulator installed, start the viewer.
 
