@@ -31,6 +31,7 @@ from continuum_sdk.core.factory import build_continuum_ik, build_tendon_mapper
 from continuum_sdk.core.interface_config import load_robot_interface_config
 from continuum_sdk.kinematics.dls_ik import rotvec_to_matrix
 from continuum_sdk.kinematics.joint_motor_model import MotorAngles
+from continuum_sdk.shape_loop import ShapeLoop, configure_feedback
 from continuum_sdk.transport.zmq_protocol import (
     build_state_message,
     parse_control_message,
@@ -63,6 +64,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--state-port", type=int, default=5556)
     parser.add_argument("--acquisition-port", type=int, default=0,
                         help="Optional local PUB for timestamped recording, e.g. 5559; 0 disables.")
+    parser.add_argument("--shape-feedback", choices=("off", "observe", "active"), default="off",
+                        help="Optional relative position and tip-axis feedback from local live shapes.")
+    parser.add_argument("--shape-feedback-port", type=int, default=5561)
+    parser.add_argument("--shape-feedback-config", type=Path, help="Optional YAML gains and limits.")
     parser.add_argument("--visual-state-port", type=int, default=0,
                         help="Optional read-only PUB endpoint for viewers, e.g. 5557; 0 disables.")
     parser.add_argument(
@@ -522,6 +527,7 @@ def _request_shutdown(signum, frame):
 
 def main() -> None:
     args = parse_args()
+    feedback_config = configure_feedback(args)
     if args.acquisition_port and (not 1 <= args.acquisition_port <= 65535 or
                                   args.acquisition_port in (args.command_port, args.state_port, args.visual_state_port)):
         raise ValueError("Acquisition port must be distinct from command/state/visual ports and in 1..65535.")
@@ -757,6 +763,12 @@ def main() -> None:
             visual_socket.setsockopt(zmq.SNDHWM, 1)
             visual_socket.bind(f"tcp://{args.bind_host}:{args.visual_state_port}")
 
+        shape_loop = None
+        if feedback_config is not None:
+            shape_loop = ShapeLoop.connect(context, cleanup, args, feedback_config, run_ns,
+                                           interface_cfg, ik, tendon_mapper.model)
+            print(f"Shape feedback {args.shape_feedback} on localhost:{args.shape_feedback_port}"
+                  + ("" if args.execute else " (dry run has no real encoder pairs)"))
         last_command_time: float | None = None
         watchdog_holding = True
         rejected_commands = 0
@@ -900,6 +912,8 @@ def main() -> None:
                             # be re-anchored in the same cycle as the filter reset, or
                             # step() would drive the discarded offset out as motion.
                             command_filter.recenter()
+                            if shape_loop is not None:
+                                shape_loop.reset()
                             center_p, center_r = ik.fk_tip()
                             ik_limit_monitor = IKLimitMonitor()
                             recenter_count += 1
@@ -964,6 +978,18 @@ def main() -> None:
                     if interface_cfg.command.orientation_enabled
                     else None
                 )
+                p_goal = center_p + apply_axis_transform(
+                    applied_delta, interface_cfg.frame.translation_map, interface_cfg.frame.translation_signs,
+                )
+                z_goal = None if r_goal is None else r_goal[:, 2]
+                if shape_loop is not None:
+                    if straighten_ramp is not None:
+                        shape_loop.reset()
+                        shape_loop.diagnostic['state'] = 'straightening'
+                    elif execution_holding:
+                        shape_loop.hold()
+                    else:
+                        p_goal, z_goal = shape_loop.correct(center_p, center_r, p_goal, z_goal)
                 trace_map_start = time.perf_counter() if latency_file else 0.0
                 diagnostic_previous_u = ik.u.copy() if args.live_debug else None
                 if straighten_ramp is not None:
@@ -993,6 +1019,8 @@ def main() -> None:
                         # offset cannot snap the tip back where it came from.
                         pvt_mapper.commit_pulses(pvt_command.target_pulses)
                         command_filter.recenter()
+                        if shape_loop is not None:
+                            shape_loop.reset()
                         center_p, center_r = ik.fk_tip()
                         ik_limit_monitor = IKLimitMonitor()
                         straighten_ramp = None
@@ -1015,16 +1043,7 @@ def main() -> None:
                         'previous_pulses': last_target_pulses,
                         'previous_velocities': last_target_velocities,
                     } if interface_cfg.rotary_feasible_ik else {})
-                    pvt_command = pvt_mapper.build_command(
-                        center_p
-                        + apply_axis_transform(
-                            applied_delta,
-                            interface_cfg.frame.translation_map,
-                            interface_cfg.frame.translation_signs,
-                        ),
-                        z_goal=None if r_goal is None else r_goal[:, 2],
-                        **feasibility_options,
-                    )
+                    pvt_command = pvt_mapper.build_command(p_goal, z_goal=z_goal, **feasibility_options)
 
                 trace_map_end = time.perf_counter() if latency_file else 0.0
                 # Inspect the IK solution before PMAC pulse clipping / feedback
@@ -1113,6 +1132,9 @@ def main() -> None:
                 if isinstance(command_filter, StopPriorityCommandFilter) and execution_holding:
                     command_filter.reanchor_from_tip(commanded_tip, commanded_rotation,
                                                      center_p, center_r, interface_cfg.frame)
+                    if shape_loop is not None:
+                        shape_loop.sync_hold_origin(center_p, center_r, commanded_tip,
+                                                    commanded_rotation[:, 2])
                 previous_command = pvt_command
                 state = _state_from_feedback(axis_mapper, base_pulses, feedback_pulses)
                 ik_error = pvt_command.ik_result.error
@@ -1140,7 +1162,7 @@ def main() -> None:
                     "feedback_pulses": feedback_pulses,
                     "target_pulses": pvt_command.target_pulses,
                     "ik_error_m": float(np.linalg.norm(ik_error[:3])),
-                    "commanded_tip_error_m": float(np.linalg.norm(center_p + applied_delta - commanded_tip)),
+                    "commanded_tip_error_m": float(np.linalg.norm(p_goal - commanded_tip)),
                     "ik_error_norm": float(np.linalg.norm(ik_error)),
                     "ik_joint_limits": list(ik_limit_monitor.active),
                     "ik_converged": pvt_command.ik_result.converged,
@@ -1154,6 +1176,8 @@ def main() -> None:
                     "straighten_active": straighten_ramp is not None,
                     "last_command_error": last_command_error,
                 }
+                if shape_loop is not None:
+                    status["shape_feedback"] = shape_loop.diagnostic
                 state_message = build_state_message(
                     state_sequence,
                     state,
@@ -1175,6 +1199,8 @@ def main() -> None:
                         "mapping": acquisition_mapping,
                         "status": status,
                     }
+                    if shape_loop is not None and straighten_ramp is None:
+                        shape_loop.inbox.record(sample)
                     try:
                         acquisition.send_json(sample, flags=zmq.NOBLOCK)
                     except zmq.Again:
@@ -1319,6 +1345,8 @@ def main() -> None:
                     for idx in range(5):
                         trace_row[f"target_p{idx + 1}"] = pvt_command.target_pulses[idx]
                         trace_row[f"feedback_p{idx + 1}"] = feedback_pulses[idx] if robot is not None else None
+                    if shape_loop is not None:
+                        trace_row["shape_feedback_json"] = json.dumps(shape_loop.diagnostic, allow_nan=False)
                     if latency_writer is None:
                         latency_writer = csv.DictWriter(latency_file, fieldnames=list(trace_row))
                         latency_writer.writeheader()

@@ -1,0 +1,12 @@
+# Experimental relative position and tip-axis compensation. Loaded only on request.
+position_gain: [0.2, 0.2, 0.2]  # robot XYZ
+tilt_gain: 0.2                  # no roll
+max_position_m: 0.002           # correction norm, before combined target limiting
+max_tilt_rad: 0.05
+slew_m_s: 0.002
+slew_rad_s: 0.05
+max_age_ms: 120
+max_skew_ms: 40
+jump_m: 0.005
+jump_rad: 0.20
+settle_samples: 3

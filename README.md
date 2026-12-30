@@ -2,6 +2,10 @@
 
 五轴连续体机器人的 Python 上位机：Omega / LeRobot → ZMQ → 坐标映射与滤波 → DLS IK → 拉索/电机映射 → PMAC PVT。
 
+## 可选的形状反馈
+
+[方案 A 的位置和工具轴反馈](docs/pose_feedback.md) 默认关闭。加 `--shape-feedback observe` 可以对照位置和倾斜修正，保留原有 IK 目标。仅使用本机 v2 在线形状消息，拒绝回放。主动补偿目前只做过离线和模拟验证。
+
 ## 当前真机遥操作基线
 
 以下是用户确认可用的流程，命令在 **Git Bash** 中运行。driver 使用本仓库虚拟环境，LeRobot 使用自己的虚拟环境。实际映射和参数以 `config/robot_interface.yaml`、`config/omega_teleop.yaml`、`config/continuum.yaml` 为准。
